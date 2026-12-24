@@ -1,0 +1,15 @@
+/build/
+/cmake-build-*/
+/out/
+/.vs/
+/CMakeUserPresets.json
+/.vscode/
+/.docs/
+/.patches/
+/nam/
+/peaks/
+/samples/
+/FactoryPresetInfo-V2.txt
+/VST-MagicFoot-*.wav
+__pycache__/
+*.py[cod]

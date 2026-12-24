@@ -1,0 +1,287 @@
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700;800&amp;family=DM+Sans:wght@400;500;600;700&amp;family=IBM+Plex+Mono:wght@400;500;600&amp;display=swap" rel="stylesheet">
+<style>
+	.magicfoot-page {
+		--mf-bg: #100e19;
+		--mf-panel: #1c1829;
+		--mf-text: #f5f2ee;
+		--mf-muted: #b6adbf;
+		--mf-lime: #d3ef76;
+		--mf-purple: #ac91ea;
+		--mf-border: rgba(235, 226, 255, .13);
+		--mf-display: "Barlow Condensed", "Arial Narrow", sans-serif;
+		--mf-body: "DM Sans", system-ui, sans-serif;
+		--mf-mono: "IBM Plex Mono", monospace;
+		background: var(--mf-bg);
+		color: var(--mf-text);
+		font-family: var(--mf-body);
+		font-size: 16px;
+		line-height: 1.65;
+		-webkit-font-smoothing: antialiased;
+	}
+	.magicfoot-page *, .magicfoot-page *::before, .magicfoot-page *::after { box-sizing: border-box; }
+	.magicfoot-page h1, .magicfoot-page h2, .magicfoot-page h3, .magicfoot-page p { margin: 0; }
+	.magicfoot-page a { color: inherit; text-decoration: none; }
+	.magicfoot-page a:focus-visible, .magicfoot-page button:focus-visible { outline: 3px solid var(--mf-lime); outline-offset: 4px; }
+	.magicfoot-page [id] { scroll-margin-top: 85px; }
+	.magicfoot-page .mf-wrap { width: min(100% - 56px, 1200px); margin-inline: auto; }
+	.magicfoot-page .mf-nav { position: sticky; top: 0; z-index: 20; background: rgba(16, 14, 25, .94); border-bottom: 1px solid var(--mf-border); backdrop-filter: blur(14px); }
+	.magicfoot-page .mf-nav-inner { min-height: 74px; display: flex; align-items: center; justify-content: space-between; gap: 24px; }
+	.magicfoot-page .mf-brand { display: inline-flex; align-items: center; gap: 10px; white-space: nowrap; font-family: var(--mf-display); font-size: 26px; font-weight: 800; letter-spacing: .02em; text-transform: uppercase; }
+	.magicfoot-page .mf-brand-mark { display: grid; place-items: center; width: 27px; height: 27px; border: 1px solid var(--mf-lime); border-radius: 50%; color: var(--mf-lime); font-family: var(--mf-mono); font-size: 12px; }
+	.magicfoot-page .mf-nav-links { display: flex; align-items: center; gap: 28px; color: var(--mf-muted); font-size: 13px; font-weight: 600; }
+	.magicfoot-page .mf-nav-links a:hover { color: var(--mf-lime); }
+	.magicfoot-page .mf-nav-cta { padding: 10px 17px; border: 1px solid rgba(211, 239, 118, .45); color: var(--mf-lime) !important; }
+	.magicfoot-page .mf-nav-cta:hover { background: var(--mf-lime); color: #171622 !important; }
+	.magicfoot-page .mf-hero { position: relative; padding: 95px 0 84px; background: radial-gradient(ellipse at 75% 37%, rgba(114, 75, 171, .22), transparent 38%), linear-gradient(135deg, #171320, #100e19 68%); }
+	.magicfoot-page .mf-hero::before { content: ""; position: absolute; inset: 0; pointer-events: none; background-image: linear-gradient(rgba(255,255,255,.025) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,.025) 1px, transparent 1px); background-size: 64px 64px; mask-image: linear-gradient(to bottom, #000, transparent); }
+	.magicfoot-page .mf-hero-grid { position: relative; display: grid; grid-template-columns: 1fr 1fr; gap: 62px; align-items: center; }
+	.magicfoot-page .mf-kicker { display: flex; align-items: center; gap: 10px; color: var(--mf-lime); font: 500 11px/1.5 var(--mf-mono); letter-spacing: .12em; text-transform: uppercase; }
+	.magicfoot-page .mf-kicker::before { content: ""; width: 24px; height: 2px; background: currentColor; }
+	.magicfoot-page h1, .magicfoot-page h2, .magicfoot-page h3 { font-family: var(--mf-display); font-weight: 700; line-height: .96; letter-spacing: -.015em; text-transform: uppercase; }
+	.magicfoot-page h1 { margin-top: 22px; font-size: clamp(68px, 8.5vw, 118px); }
+	.magicfoot-page h1 span { display: block; color: var(--mf-lime); }
+	.magicfoot-page .mf-hero-copy { max-width: 530px; margin-top: 23px; color: #c9c1cf; font-size: clamp(16px, 1.5vw, 18px); line-height: 1.8; }
+	.magicfoot-page .mf-actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 32px; }
+	.magicfoot-page .mf-button { display: inline-flex; align-items: center; justify-content: center; min-height: 50px; padding: 13px 22px; border: 1px solid var(--mf-lime); background: var(--mf-lime); color: #171622; font-size: 13px; font-weight: 700; transition: background .2s, color .2s, transform .2s; }
+	.magicfoot-page .mf-button:hover { background: #e2f79c; transform: translateY(-2px); }
+	.magicfoot-page .mf-button-outline { border-color: var(--mf-border); background: transparent; color: var(--mf-text); }
+	.magicfoot-page .mf-button-outline:hover { border-color: var(--mf-purple); background: rgba(172,145,234,.1); }
+	.magicfoot-page .mf-hero-meta { display: flex; flex-wrap: wrap; gap: 12px 24px; margin-top: 33px; color: #a9a0b2; font: 500 10px/1.5 var(--mf-mono); letter-spacing: .08em; text-transform: uppercase; }
+	.magicfoot-page .mf-hero-meta span::before { content: "+"; color: var(--mf-lime); margin-right: 7px; }
+
+	.magicfoot-page .mf-device-figure { margin: 0; }
+	.magicfoot-page .mf-device { padding: 17px; border: 1px solid #827590; border-radius: 15px; background: linear-gradient(145deg, #60526d, #2d2438 18%, #221a30 78%, #453550); box-shadow: 0 35px 75px rgba(0,0,0,.4), inset 0 1px rgba(255,255,255,.17); transform: rotate(-2deg); }
+	.magicfoot-page .mf-device-top { display: flex; justify-content: space-between; align-items: center; padding: 2px 3px 14px; color: #eee9ef; font: 600 10px/1 var(--mf-mono); letter-spacing: .12em; text-transform: uppercase; }
+	.magicfoot-page .mf-device-top strong { font: 800 24px/1 var(--mf-display); letter-spacing: .03em; }
+	.magicfoot-page .mf-device-screen { min-height: 152px; padding: 20px; border: 7px solid #b5adb4; border-radius: 5px; background: #c4df7d; color: #27301a; box-shadow: inset 0 0 28px rgba(53,78,15,.2), 0 3px 10px rgba(0,0,0,.35); font-family: var(--mf-mono); }
+	.magicfoot-page .mf-screen-top { display: flex; justify-content: space-between; gap: 10px; font-size: 10px; font-weight: 600; letter-spacing: .09em; }
+	.magicfoot-page .mf-screen-name { margin-top: 17px; font-size: clamp(21px, 2.4vw, 31px); font-weight: 600; line-height: 1.1; letter-spacing: -.06em; }
+	.magicfoot-page .mf-screen-bottom { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; font-size: 9px; font-weight: 600; letter-spacing: .08em; }
+	.magicfoot-page .mf-screen-bottom span { padding: 2px 5px; border: 1px solid rgba(39,48,26,.35); }
+	.magicfoot-page .mf-device-controls { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; padding: 22px 4px 8px; text-align: center; }
+	.magicfoot-page .mf-device-control { color: #e1d9e3; font: 500 9px/1.3 var(--mf-mono); letter-spacing: .08em; }
+	.magicfoot-page .mf-knob { position: relative; display: block; width: 45px; height: 45px; margin: 0 auto 9px; border: 4px solid #a8a0a9; border-radius: 50%; background: radial-gradient(circle at 35% 25%, #f6f2ef, #8b838d 56%, #4c4652); box-shadow: 0 3px 7px rgba(0,0,0,.4); }
+	.magicfoot-page .mf-knob::after { content: ""; position: absolute; top: 3px; left: 50%; width: 2px; height: 10px; background: #36303e; transform: translateX(-50%); }
+	.magicfoot-page .mf-device-switches { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; padding: 19px 0 4px; border-top: 1px solid rgba(255,255,255,.1); }
+	.magicfoot-page .mf-switch { text-align: center; color: #cfc5d2; font: 500 8px/1.3 var(--mf-mono); letter-spacing: .04em; }
+	.magicfoot-page .mf-switch::before { content: ""; display: block; width: 7px; height: 7px; margin: 0 auto 8px; border-radius: 50%; background: #e16d73; box-shadow: 0 0 9px rgba(225,109,115,.7); }
+	.magicfoot-page .mf-switch::after { content: ""; display: block; width: 32px; height: 32px; margin: 9px auto 0; border: 5px solid #bdb5bc; border-radius: 50%; background: #6a626d; box-shadow: inset 0 2px 4px #e6dfe5, 0 3px 6px rgba(0,0,0,.5); }
+	.magicfoot-page .mf-figure-caption { margin-top: 25px; color: #9c92a8; font: 400 10px/1.5 var(--mf-mono); letter-spacing: .06em; text-align: right; text-transform: uppercase; }
+
+	.magicfoot-page .mf-strip { border-top: 1px solid var(--mf-border); border-bottom: 1px solid var(--mf-border); background: #1c1727; }
+	.magicfoot-page .mf-strip-inner { display: grid; grid-template-columns: repeat(4, 1fr); }
+	.magicfoot-page .mf-stat { min-height: 110px; padding: 25px 20px; border-right: 1px solid var(--mf-border); }
+	.magicfoot-page .mf-stat:first-child { padding-left: 0; }
+	.magicfoot-page .mf-stat:last-child { border: 0; }
+	.magicfoot-page .mf-stat strong { display: block; color: var(--mf-lime); font: 700 28px/1 var(--mf-display); text-transform: uppercase; }
+	.magicfoot-page .mf-stat span { display: block; margin-top: 8px; color: var(--mf-muted); font-size: 12px; }
+	.magicfoot-page .mf-section { padding: 100px 0; }
+	.magicfoot-page .mf-section-alt { background: #171320; border-block: 1px solid var(--mf-border); }
+	.magicfoot-page .mf-section-head { display: grid; grid-template-columns: 1fr 1fr; gap: 40px; align-items: end; margin-bottom: 45px; }
+	.magicfoot-page h2 { margin-top: 16px; font-size: clamp(44px, 5vw, 68px); }
+	.magicfoot-page h2 span { color: var(--mf-purple); }
+	.magicfoot-page .mf-section-intro { max-width: 480px; color: var(--mf-muted); line-height: 1.8; }
+	.magicfoot-page .mf-feature-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
+	.magicfoot-page .mf-card { min-width: 0; padding: 28px; border: 1px solid var(--mf-border); background: linear-gradient(155deg, #211b2d, #191522); }
+	.magicfoot-page .mf-card-number { display: flex; justify-content: space-between; align-items: center; color: var(--mf-purple); font: 500 11px/1 var(--mf-mono); letter-spacing: .1em; }
+	.magicfoot-page .mf-card-number::after { content: ""; width: 23px; height: 23px; border: 1px solid rgba(172,145,234,.5); border-radius: 50%; box-shadow: inset 0 0 0 6px #211b2d, inset 0 0 0 7px rgba(172,145,234,.5); }
+	.magicfoot-page .mf-card h3 { margin-top: 34px; font-size: 29px; }
+	.magicfoot-page .mf-card p { margin-top: 13px; color: var(--mf-muted); font-size: 14px; line-height: 1.8; }
+	.magicfoot-page .mf-card-tag { display: block; margin-top: 22px; color: var(--mf-lime); font: 500 10px/1.5 var(--mf-mono); letter-spacing: .07em; text-transform: uppercase; }
+	.magicfoot-page .mf-chain { display: grid; grid-template-columns: 1fr 1.2fr; gap: 70px; align-items: center; }
+	.magicfoot-page .mf-chain-copy p:not(.mf-kicker) { max-width: 475px; margin-top: 22px; color: var(--mf-muted); line-height: 1.8; }
+	.magicfoot-page .mf-chain-list { display: grid; gap: 8px; }
+	.magicfoot-page .mf-chain-step { display: grid; grid-template-columns: 45px 1fr auto; align-items: center; gap: 14px; min-height: 67px; padding: 12px 18px; border: 1px solid var(--mf-border); background: #211b2d; }
+	.magicfoot-page .mf-chain-step > span:first-child { color: var(--mf-lime); font: 500 11px/1 var(--mf-mono); }
+	.magicfoot-page .mf-chain-step strong { font-family: var(--mf-display); font-size: 22px; font-weight: 600; letter-spacing: .02em; text-transform: uppercase; }
+	.magicfoot-page .mf-chain-step > span:last-child { color: #b6a4cc; font: 400 10px/1.4 var(--mf-mono); text-align: right; text-transform: uppercase; }
+	.magicfoot-page .mf-preset-grid { display: grid; grid-template-columns: 1.1fr .9fr; gap: 16px; }
+	.magicfoot-page .mf-preset-main, .magicfoot-page .mf-preset-side { padding: 36px; border: 1px solid var(--mf-border); }
+	.magicfoot-page .mf-preset-main { background: radial-gradient(circle at top right, rgba(172,145,234,.18), transparent 50%), #211a2d; }
+	.magicfoot-page .mf-preset-side { background: #191522; }
+	.magicfoot-page .mf-preset-main h3, .magicfoot-page .mf-preset-side h3 { margin-top: 16px; font-size: 35px; }
+	.magicfoot-page .mf-preset-main p:not(.mf-kicker), .magicfoot-page .mf-preset-side p:not(.mf-kicker) { margin-top: 17px; color: var(--mf-muted); font-size: 14px; line-height: 1.8; }
+	.magicfoot-page .mf-preset-list { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 25px; }
+	.magicfoot-page .mf-preset-list span { padding: 8px 10px; border: 1px solid rgba(211,239,118,.22); color: #e1e9c2; font: 500 10px/1.4 var(--mf-mono); }
+	.magicfoot-page .mf-note { margin-top: 20px !important; color: #c2b9c9 !important; font-size: 12px !important; }
+	.magicfoot-page .mf-download { padding: 85px 0; background: #cde878; color: #171622; }
+	.magicfoot-page .mf-download-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 60px; align-items: center; }
+	.magicfoot-page .mf-download .mf-kicker { color: #404b22; }
+	.magicfoot-page .mf-download h2 span { color: #66518a; }
+	.magicfoot-page .mf-download-copy { max-width: 470px; margin-top: 20px !important; color: #414530; }
+	.magicfoot-page .mf-download-options { display: grid; gap: 10px; }
+	.magicfoot-page .mf-download-option { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 16px 18px; border: 1px solid rgba(23,22,34,.22); background: rgba(255,255,255,.22); }
+	.magicfoot-page .mf-download-option strong { display: block; font-family: var(--mf-display); font-size: 24px; line-height: 1; text-transform: uppercase; }
+	.magicfoot-page .mf-download-option span { display: block; margin-top: 5px; color: #46502e; font-size: 12px; }
+	.magicfoot-page .mf-download-option button { flex: 0 0 auto; padding: 10px 12px; border: 1px solid rgba(23,22,34,.25); background: transparent; color: #424a33; font: 600 10px/1.2 var(--mf-mono); text-transform: uppercase; cursor: not-allowed; }
+	.magicfoot-page .mf-download-note { color: #414530; font-size: 12px; line-height: 1.6; }
+	.magicfoot-page .mf-footer { padding: 28px 0; border-top: 1px solid var(--mf-border); color: var(--mf-muted); }
+	.magicfoot-page .mf-footer-inner { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px; font-size: 12px; }
+	.magicfoot-page .mf-footer a { color: var(--mf-text); }
+	.magicfoot-page .mf-footer a:hover { color: var(--mf-lime); }
+	@media (max-width: 900px) {
+		.magicfoot-page .mf-hero-grid, .magicfoot-page .mf-chain, .magicfoot-page .mf-download-grid { grid-template-columns: 1fr; gap: 45px; }
+		.magicfoot-page .mf-hero-grid { max-width: 650px; }
+		.magicfoot-page .mf-feature-grid { grid-template-columns: repeat(2, 1fr); }
+		.magicfoot-page .mf-section-head { grid-template-columns: 1fr; gap: 20px; }
+		.magicfoot-page .mf-preset-grid { grid-template-columns: 1fr; }
+	}
+	@media (max-width: 600px) {
+		.magicfoot-page .mf-wrap { width: min(100% - 36px, 1200px); }
+		.magicfoot-page [id] { scroll-margin-top: 140px; }
+		.magicfoot-page .mf-nav-inner { min-height: 64px; flex-wrap: wrap; gap: 0 12px; padding: 12px 0; }
+		.magicfoot-page .mf-brand { font-size: 23px; }
+		.magicfoot-page .mf-nav-links { width: 100%; gap: 18px; padding-top: 12px; overflow-x: auto; white-space: nowrap; }
+		.magicfoot-page .mf-nav-cta { padding: 7px 10px; }
+		.magicfoot-page .mf-hero { padding: 65px 0 60px; }
+		.magicfoot-page h1 { font-size: clamp(60px, 15vw, 86px); }
+		.magicfoot-page .mf-hero-grid { gap: 50px; }
+		.magicfoot-page .mf-device { transform: none; }
+		.magicfoot-page .mf-screen-name { font-size: 24px; }
+		.magicfoot-page .mf-strip-inner { grid-template-columns: repeat(2, 1fr); }
+		.magicfoot-page .mf-stat { min-height: 98px; padding: 20px 14px; }
+		.magicfoot-page .mf-stat:nth-child(2) { border-right: 0; }
+		.magicfoot-page .mf-stat:nth-child(-n+2) { border-bottom: 1px solid var(--mf-border); }
+		.magicfoot-page .mf-stat:nth-child(3) { padding-left: 0; }
+		.magicfoot-page .mf-section { padding: 70px 0; }
+		.magicfoot-page .mf-feature-grid { grid-template-columns: 1fr; }
+		.magicfoot-page .mf-preset-main, .magicfoot-page .mf-preset-side { padding: 26px; }
+		.magicfoot-page .mf-chain-step { grid-template-columns: 30px 1fr; }
+		.magicfoot-page .mf-chain-step > span:last-child { grid-column: 2; text-align: left; }
+		.magicfoot-page .mf-download { padding: 65px 0; }
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.magicfoot-page .mf-button { transition: none; }
+		.magicfoot-page .mf-button:hover { transform: none; }
+	}
+</style>
+
+<div class="magicfoot-page">
+	<nav class="mf-nav" aria-label="MagicFoot page navigation">
+		<div class="mf-wrap mf-nav-inner">
+			<a class="mf-brand" href="#mf-overview"><span class="mf-brand-mark" aria-hidden="true">M</span> MagicFoot</a>
+			<div class="mf-nav-links">
+				<a href="#mf-features">The effects</a>
+				<a href="#mf-signal">Signal path</a>
+				<a href="#mf-presets">Presets</a>
+				<a class="mf-nav-cta" href="#mf-download">Get MagicFoot &darr;</a>
+			</div>
+		</div>
+	</nav>
+
+	<section class="mf-hero" id="mf-overview">
+		<div class="mf-wrap mf-hero-grid">
+			<div>
+				<p class="mf-kicker">Guitar effects for the studio &amp; beyond</p>
+				<h1>Your sound.<span>More space.</span></h1>
+				<p class="mf-hero-copy">Meet MagicFoot: a guitar effects rack with amp and drive sounds, expressive modulation, eight-tap delay, and reverb. Build a chain, find a starting point, and make it your own.</p>
+				<div class="mf-actions">
+					<a class="mf-button" href="#mf-download">Get MagicFoot &darr;</a>
+					<a class="mf-button mf-button-outline" href="#mf-features">Explore the effects &rarr;</a>
+				</div>
+				<div class="mf-hero-meta"><span>VST3 + standalone</span><span>Windows builds</span><span>Made for guitar</span></div>
+			</div>
+			<figure class="mf-device-figure">
+				<div class="mf-device" role="img" aria-label="Illustration inspired by the MagicFoot effects rack, showing a preset display, three controls, and four footswitches">
+					<div class="mf-device-top"><strong>MagicFoot</strong><span>Multi-effects / 01</span></div>
+					<div class="mf-device-screen">
+						<div class="mf-screen-top"><span>PRESET / 01</span><span>STEREO</span></div>
+						<div class="mf-screen-name">MAKE IT YOURS_</div>
+						<div class="mf-screen-bottom"><span>AMP / DIST</span><span>DELAY</span><span>MOD</span><span>REVERB</span></div>
+					</div>
+					<div class="mf-device-controls"><div class="mf-device-control"><span class="mf-knob"></span>DELAY MIX</div><div class="mf-device-control"><span class="mf-knob"></span>FEEDBACK</div><div class="mf-device-control"><span class="mf-knob"></span>REVERB MIX</div></div>
+					<div class="mf-device-switches"><div class="mf-switch">DELAY</div><div class="mf-switch">MOD / PITCH</div><div class="mf-switch">REVERB</div><div class="mf-switch">BYPASS</div></div>
+				</div>
+				<figcaption class="mf-figure-caption">Concept illustration &mdash; not a screenshot</figcaption>
+			</figure>
+		</div>
+	</section>
+
+	<div class="mf-strip" aria-label="MagicFoot at a glance">
+		<div class="mf-wrap mf-strip-inner">
+			<div class="mf-stat"><strong>8 taps</strong><span>Independent delay voices</span></div>
+			<div class="mf-stat"><strong>33 presets</strong><span>Factory starting points</span></div>
+			<div class="mf-stat"><strong>NAM</strong><span>Load mono amp / pedal captures</span></div>
+			<div class="mf-stat"><strong>VST3</strong><span>Or play standalone</span></div>
+		</div>
+	</div>
+
+	<section class="mf-section" id="mf-features">
+		<div class="mf-wrap">
+			<div class="mf-section-head">
+				<div><p class="mf-kicker">A rack full of possibilities</p><h2>One place to <span>shape the sound.</span></h2></div>
+				<p class="mf-section-intro">From a little width to a wall of repeats, MagicFoot brings the essentials together with detailed controls when you want to go deeper.</p>
+			</div>
+			<div class="mf-feature-grid">
+				<article class="mf-card"><div class="mf-card-number">01 / DRIVE</div><h3>Amps &amp; distortion</h3><p>Go from clean and crunch to lead, overdrive, and fuzz with 20 built-in amp and distortion voicings. Shape the front end with compression, a gate, EQ, and speaker simulation.</p><span class="mf-card-tag">Clean / crunch / lead / fuzz</span></article>
+				<article class="mf-card"><div class="mf-card-number">02 / CAPTURE</div><h3>Bring your own NAM</h3><p>Load a mono Neural Amp Modeler <code>.nam</code> capture into the amp section. Dial in input calibration and choose whether to use the built-in speaker sim.</p><span class="mf-card-tag">Your capture / your rig</span></article>
+				<article class="mf-card"><div class="mf-card-number">03 / ECHO</div><h3>Eight-tap delay</h3><p>Set time, level, pan, feedback, filters, and modulation for each tap. Try parallel, series, or dual-series routing for everything from doubling to intricate echoes.</p><span class="mf-card-tag">Eight voices / stereo space</span></article>
+				<article class="mf-card"><div class="mf-card-number">04 / MOVEMENT</div><h3>Modulation &amp; pitch</h3><p>Add Symphonic ensemble, chorus, flange, stereo phasing, tremolo, or dual pitch. Open the detailed editor to shape the movement and wet sound.</p><span class="mf-card-tag">Texture / width / motion</span></article>
+				<article class="mf-card"><div class="mf-card-number">05 / SPACE</div><h3>Reverb &amp; reflections</h3><p>Place your guitar in a hall, room, stage, or plate. Explore early reflections, gated and reverse-gate effects, plus optional wet EQ and dynamic filtering.</p><span class="mf-card-tag">From room to atmosphere</span></article>
+				<article class="mf-card"><div class="mf-card-number">06 / CONTROL</div><h3>Hands-on workflow</h3><p>Switch delay, modulation, and reverb from the main screen. Dive into dedicated editors, automate controls in your host, and save the complete rack as a preset.</p><span class="mf-card-tag">Edit / automate / save</span></article>
+			</div>
+		</div>
+	</section>
+
+	<section class="mf-section mf-section-alt" id="mf-signal">
+		<div class="mf-wrap mf-chain">
+			<div class="mf-chain-copy">
+				<p class="mf-kicker">The signal path</p>
+				<h2>Start with tone.<br><span>Then add space.</span></h2>
+				<p>The amp and drive section sits before the time-based effects. Use the module switches to build up a sound, then explore the available series and parallel routing options.</p>
+				<p>Choose a vintage-style clock for a different texture, or keep things modern. MagicFoot is inspired by classic rack and pedal workflows, not a verified replica of any particular hardware.</p>
+			</div>
+			<div class="mf-chain-list" aria-label="Example signal path">
+				<div class="mf-chain-step"><span>01</span><strong>Input &amp; dynamics</strong><span>Trim / compressor / gate</span></div>
+				<div class="mf-chain-step"><span>02</span><strong>Amp or distortion</strong><span>EQ / speaker sim / NAM</span></div>
+				<div class="mf-chain-step"><span>03</span><strong>Delay</strong><span>8 modulated taps</span></div>
+				<div class="mf-chain-step"><span>04</span><strong>Modulation &amp; pitch</strong><span>Choose your movement</span></div>
+				<div class="mf-chain-step"><span>05</span><strong>Reverb</strong><span>Reflections / decay</span></div>
+			</div>
+		</div>
+	</section>
+
+	<section class="mf-section" id="mf-presets">
+		<div class="mf-wrap">
+			<div class="mf-section-head">
+				<div><p class="mf-kicker">Find your starting point</p><h2>Pick a patch.<br><span>Make it personal.</span></h2></div>
+				<p class="mf-section-intro">Explore built-in sounds, bring in supported patch banks, or save your own full-rack settings for the next session.</p>
+			</div>
+			<div class="mf-preset-grid">
+				<div class="mf-preset-main">
+					<p class="mf-kicker">33 factory presets</p>
+					<h3>Ready when inspiration hits.</h3>
+					<p>Start with clean, crunch, lead, fuzz, and ambient sounds, along with twenty song-inspired rigs. Tweak the controls and save your own version.</p>
+					<div class="mf-preset-list"><span>Tokyo Nights</span><span>Zone of Danger</span><span>Sultans Clean</span><span>Spirit of Radio</span><span>Big Empty</span><span>+ more</span></div>
+					<p class="mf-note">Song-inspired sounds are starting points, not exact recreations. Your guitar, playing style, and settings all make a difference.</p>
+				</div>
+				<div class="mf-preset-side">
+					<p class="mf-kicker">Your sounds, saved</p>
+					<h3>Bring your patches along.</h3>
+					<p>Save complete MagicFoot presets as <code>.mfpreset</code> files and recall your settings in a DAW session. You can also import supported UB99 <code>.ub9</code> banks and Magicstomp bulk SysEx files.</p>
+					<p class="mf-note">Not every legacy algorithm is supported. Imported mappings and hardware-inspired effects are approximations, not guaranteed hardware matches.</p>
+				</div>
+			</div>
+		</div>
+	</section>
+
+	<section class="mf-download" id="mf-download">
+		<div class="mf-wrap mf-download-grid">
+			<div>
+				<p class="mf-kicker">Make room for your sound</p>
+				<h2>Plug in.<br><span>Play out.</span></h2>
+				<p class="mf-download-copy">Use MagicFoot in a VST3-compatible host or run the standalone application with your audio interface. This Windows x64 prerelease is unsigned and has not yet completed DAW validation.</p>
+			</div>
+			<div class="mf-download-options">
+				<div class="mf-download-option"><div><strong>Windows x64</strong><span>VST3 plugin and standalone app / ZIP</span></div><a class="mf-button" href="https://github.com/tporret/Magic-Foot-VST/releases/download/v0.1.0/MagicFoot-v0.1.0-Windows-x64.zip">Download</a></div>
+				<p class="mf-download-note">Extract the ZIP, then copy the entire MagicFoot.vst3 folder to C:\Program Files\Common Files\VST3\ and rescan plugins in your DAW. Run MagicFoot.exe from the Standalone folder if you do not use a DAW. A compatible audio interface is recommended.</p>
+			</div>
+		</div>
+	</section>
+
+	<footer class="mf-footer">
+		<div class="mf-wrap mf-footer-inner"><span>MagicFoot &mdash; a guitar effects rack for curious players.</span><span>Built by <a href="https://porretto.com">porretto.com</a></span></div>
+	</footer>
+</div>

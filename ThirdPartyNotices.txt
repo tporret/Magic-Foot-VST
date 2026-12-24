@@ -1,0 +1,27 @@
+MagicFoot third-party notices
+
+JUCE 8.0.15
+Copyright (c) Raw Material Software Limited and JUCE contributors.
+JUCE modules are used under AGPL-3.0; see JUCE-LICENSE.md and
+MagicFoot-AGPL-3.0.txt.
+Source: https://github.com/juce-framework/JUCE/tree/8.0.15
+
+JUCE includes third-party components. The Windows builds use the VST3 SDK
+(MIT), ASIO SDK (GPL-3.0 option), FLAC, Ogg Vorbis, zlib, HarfBuzz,
+SheenBidi, libpng and the Independent JPEG Group library. See the accompanying
+license files. Their corresponding sources are included in the JUCE tree
+linked above. ASIO's GPL-3.0 text is in GPL-3.0.txt.
+
+NeuralAmpModelerCore
+Copyright (c) 2023 Steven Atkinson
+MIT license; see NeuralAmpModelerCore-LICENSE.txt.
+Source: https://github.com/sdatkinson/NeuralAmpModelerCore/tree/d3189ed482ded880c128bf312941266c4fa5ceec
+
+Eigen (unmodified headers)
+MPL-2.0 and compatible third-party licenses; see Eigen-COPYING.* and Eigen-LICENSE.txt.
+Source: https://gitlab.com/libeigen/eigen/-/tree/bc3b39870ecb690a623a3f49149a358b95c5781d
+
+JSON for Modern C++
+Copyright (c) 2013-2025 Niels Lohmann
+MIT license; see nlohmann-json-LICENSE.txt.
+Source: https://github.com/nlohmann/json/tree/v3.12.0
