@@ -71,7 +71,8 @@ bool checkRouting(juce::AudioPluginInstance& plugin, int inputs, int outputs,
             const auto offset = frame - tap * tapSpacing;
             if (frame == 0)
             {
-                const auto dry = dryOnly ? 1.0f : 0.65f;
+                // Host bypass is untouched. A disabled delay still feeds the rack limiter.
+                const auto dry = bypass ? 1.0f : moduleOff ? juce::Decibels::decibelsToGain(-1.0f) : 0.65f;
                 left = inputs == 1 ? dry : 0.0f;
                 right = dry;
                 folded = (left + right) * 0.5f;

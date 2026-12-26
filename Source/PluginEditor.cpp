@@ -124,6 +124,19 @@ MagicFootAudioProcessorEditor::MagicFootAudioProcessorEditor(MagicFootAudioProce
     ampEnabledFootswitchAttachment = std::make_unique<ButtonAttachment>(
         attachmentPoller, processor.parameters, amp::parameterInfo()[amp::enabled].id, ampEnabledButton);
 
+    for (std::size_t i = 0; i < levelSliders.size(); ++i)
+    {
+        auto& slider = levelSliders[i];
+        slider.setName(i == 0 ? "Patch Trim" : "Global Output");
+        slider.setTooltip(i == 0 ? "Saved with this patch. Double-click for 0 dB."
+                                 : "Stays fixed across patches. Double-click for 0 dB.");
+        slider.setSliderStyle(juce::Slider::LinearHorizontal);
+        slider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 78, 24);
+        slider.setTextValueSuffix(" dB");
+        levelLinks[i] = std::make_unique<SliderAttachment>(attachmentPoller, processor.parameters,
+            i == 0 ? MagicFootAudioProcessor::trimID : MagicFootAudioProcessor::outputID, slider);
+        addChildComponent(slider);
+    }
     rackBypassButton.setTitle("Rack Bypass");
     rackBypassButton.setTooltip("Bypass the entire rack; red means bypassed");
     rackBypassParameter = processor.parameters.getParameter(MagicFootAudioProcessor::rackBypassParameterID);
@@ -623,7 +636,7 @@ void MagicFootAudioProcessorEditor::showDelayEditor(bool show)
     patchStatusLabel.setVisible(!show);
     subtitleLabel.setText(show ? "8-TAP MODULATED DELAY" : "", juce::dontSendNotification);
     if (show) resizeForEditing();
-    else setSize(1256, 470);
+    else setSize(1256, 538);
     resized();
     startTimerHz(30);
     timerCallback();
@@ -766,6 +779,23 @@ void MagicFootAudioProcessorEditor::paint(juce::Graphics& graphics)
     if (!editingDelay)
     {
         paintModuleOverview(graphics);
+        graphics.setColour(MagicFootTheme::well);
+        graphics.fillRoundedRectangle(24, 466, 1208, 58, 9);
+        graphics.setFont(juce::Font(juce::FontOptions(13.0f, juce::Font::bold)));
+        for (std::size_t i = 0; i < 2; ++i)
+        {
+            const int y = 474 + static_cast<int>(i) * 22;
+            graphics.setColour(MagicFootTheme::mint);
+            graphics.drawText(i == 0 ? "PATCH TRIM" : "GLOBAL OUTPUT",
+                              i == 0 ? 42 : 437, 480, 120, 30, juce::Justification::left);
+            graphics.drawText(i == 0 ? "IN" : "OUT", 866, y, 34, 20, juce::Justification::left);
+            graphics.setColour(MagicFootTheme::screen);
+            graphics.fillRect(906, y + 5, 211, 10);
+            graphics.setColour(meterDb[i] >= -1.01f ? juce::Colour(0xffffb457) : MagicFootTheme::mint);
+            graphics.fillRect(906, y + 5, juce::roundToInt(211 * juce::jlimit(0.f, 1.f, 1 + meterDb[i] / 60)), 10);
+            graphics.drawText(meterDb[i] <= -60 ? juce::String("< -60 dBFS") : juce::String(meterDb[i], 1) + " dBFS",
+                              1120, y, 94, 20, juce::Justification::right);
+        }
         return;
     }
 }
@@ -888,6 +918,9 @@ void MagicFootAudioProcessorEditor::paintDelayEditor(juce::Graphics& graphics)
 
 void MagicFootAudioProcessorEditor::resized()
 {
+    for (auto& slider : levelSliders) slider.setVisible(!editingDelay && !editingSpx && !editingAmp);
+    levelSliders[0].setBounds(132, 478, 281, 34);
+    levelSliders[1].setBounds(555, 478, 280, 34);
     editingViewport.setBounds(0, 76, getWidth(), juce::jmax(0, getHeight() - 76));
     editingContent.setSize(984, editingSpx ? 640 : 748);
     delayControls.setBounds(0, -76, 1000, 824);
@@ -969,6 +1002,16 @@ void MagicFootAudioProcessorEditor::resized()
 
 void MagicFootAudioProcessorEditor::timerCallback()
 {
+    if (levelSliders[0].isVisible())
+    {
+        const auto previous = meterDb;
+        for (std::size_t i = 0; i < 2; ++i)
+        {
+            const auto peak = (i == 0 ? processor.inputPeak : processor.outputPeak).exchange(0.f);
+            meterDb[i] = std::max(meterDb[i] - 1.f, juce::Decibels::gainToDecibels(peak, -60.f));
+        }
+        if (meterDb != previous) repaint(860, 470, 365, 52);
+    }
     if (presetBrowserRevision != processor.getPresetBrowserRevision())
         restorePresetBrowserState();
     updateLfoRateAttachments();
@@ -1212,7 +1255,8 @@ void MagicFootAudioProcessorEditor::refreshPresetSelection()
     const auto& parameters = processor.getParameters();
     auto modified = selectedPresetValues.size() != static_cast<std::size_t>(parameters.size());
     for (int i = 0; !modified && i < parameters.size(); ++i)
-        modified = std::abs(parameters[i]->getValue() - selectedPresetValues[static_cast<std::size_t>(i)]) > 0.000001f;
+        modified = parameters[i] != processor.parameters.getParameter(MagicFootAudioProcessor::outputID)
+            && std::abs(parameters[i]->getValue() - selectedPresetValues[static_cast<std::size_t>(i)]) > 0.000001f;
     if (modified == presetModified)
         return;
     presetModified = modified;
@@ -1432,6 +1476,7 @@ void MagicFootAudioProcessorEditor::loadSelectedPatch()
         return;
     }
 
+    if (!song) processor.setFactoryTrim(factoryIndex);
     capturePresetSelection(selectedID);
     refreshSpxOverview();
     if (editingSpx) spxEditor.refreshParameters();

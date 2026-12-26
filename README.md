@@ -1,8 +1,21 @@
 # MagicFoot
 
+## Rack levels (v0.1.1)
+
+Use **Patch Trim** (?24 to +12 dB) to balance a sound after all effects, then
+use **Save As** to keep the adjustment. **Global Output** (?60 to +12 dB)
+stays fixed when switching patches and is stored in the host session.
+Double-click either slider to reset it to 0 dB.
+
+The IN and OUT meters show sample peaks in dBFS. The stereo-linked limiter
+caps active rack output at ?1 dBFS. Rack and host bypass preserve the dry signal.
+Reselect a factory preset to load its calibrated trim. Older saved patches
+open at 0 dB trim. The 33 factory trims balance RMS measurements of two
+synthetic plucks, so pickup level and playing dynamics can still affect loudness.
+
 ## Download (Windows x64)
 
-[Download MagicFoot v0.1.0 prerelease](https://github.com/tporret/Magic-Foot-VST/releases/download/v0.1.0/MagicFoot-v0.1.0-Windows-x64.zip).
+[Download MagicFoot v0.1.1 prerelease](https://github.com/tporret/Magic-Foot-VST/releases/download/v0.1.1/MagicFoot-v0.1.1-Windows-x64.zip).
 Extract the ZIP and copy the entire `MagicFoot.vst3` folder to
 `C:\Program Files\Common Files\VST3\`, then rescan plugins in your DAW.
 Alternatively, run `MagicFoot.exe` from the extracted `Standalone` folder.

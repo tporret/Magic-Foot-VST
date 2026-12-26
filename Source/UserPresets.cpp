@@ -95,10 +95,12 @@ juce::Result UserPresets::save(const juce::String& name, juce::File& savedFile,
         const auto value = ranged->getValue();
         if (!std::isfinite(value) || value < 0.0f || value > 1.0f)
             return juce::Result::fail("Cannot save an invalid parameter value.");
+        // The browser snapshot follows host parameter order, even for global controls.
+        values.push_back(value);
+        if (ranged->getParameterID() == MagicFootAudioProcessor::outputID) continue;
         auto* entry = root.createNewChildElement("Parameter");
         entry->setAttribute("id", ranged->getParameterID());
         entry->setAttribute("value", floatText(value));
-        values.push_back(value);
     }
     if (const auto* magicFoot = dynamic_cast<const MagicFootAudioProcessor*>(&processor))
     {
@@ -241,7 +243,8 @@ juce::Result UserPresets::load(const juce::File& file) const
             continue;
         const auto* ranged = dynamic_cast<juce::RangedAudioParameter*>(parameters[i]);
         const auto id = ranged->getParameterID();
-        if (id == MagicFootAudioProcessor::rackBypassParameterID
+        if (id == MagicFootAudioProcessor::trimID || id == MagicFootAudioProcessor::outputID
+            || id == MagicFootAudioProcessor::rackBypassParameterID
             || id == MagicFootAudioProcessor::highRatioParameterID
             || id.startsWith("comp")
             || (version != "3" && id == amp::parameterInfo()[amp::namInputCalDbu].id)
@@ -271,6 +274,8 @@ juce::Result UserPresets::load(const juce::File& file) const
     }
     for (int i = 0; i < parameters.size(); ++i)
     {
+        if (static_cast<juce::RangedAudioParameter*>(parameters[i])->getParameterID()
+            == MagicFootAudioProcessor::outputID) continue;
         parameters[i]->beginChangeGesture();
         parameters[i]->setValueNotifyingHost(values[static_cast<std::size_t>(i)]);
         parameters[i]->endChangeGesture();

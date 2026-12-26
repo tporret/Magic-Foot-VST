@@ -66,6 +66,9 @@ private:
 
     MagicFootAudioProcessor& processor;
     ParameterLinkPoller attachmentPoller;
+    std::array<juce::Slider, 2> levelSliders;
+    std::array<std::unique_ptr<SliderAttachment>, 2> levelLinks;
+    std::array<float, 2> meterDb { -60, -60 };
     UserPresets userPresets;
     MagicFootLookAndFeel knobLookAndFeel;
     bool editingDelay = false;

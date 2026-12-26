@@ -45,6 +45,8 @@ MagicFootAudioProcessor::MagicFootAudioProcessor()
         compParameters[i] = parameters.getRawParameterValue(comp::parameterInfo()[i].id);
     modModeParameterIndex = parameters.getParameter(spx::parameterInfo()[spx::modMode].id)->getParameterIndex();
     delayEnabledParameter = parameters.getRawParameterValue(delayEnabledParameterID);
+    trimDb = parameters.getRawParameterValue(trimID);
+    outputDb = parameters.getRawParameterValue(outputID);
     rackBypassParameter = parameters.getRawParameterValue(rackBypassParameterID);
     routingParameter = parameters.getRawParameterValue(routingParameterID);
     lowCutParameter = parameters.getRawParameterValue(lowCutParameterID);
@@ -411,6 +413,10 @@ void MagicFootAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlo
     combinedModulation.prepare(sampleRate, modulation);
     combinedDelayLevel.reset(sampleRate, 0.02);
     combinedReverbLevel.reset(sampleRate, 0.02);
+    outputGain.reset(sampleRate, 0.02);
+    outputGain.setCurrentAndTargetValue(juce::Decibels::decibelsToGain(trimDb->load() + outputDb->load()));
+    peakGain = 1;
+    releaseStep = static_cast<float>(1.0 - std::exp(-1.0 / (0.1 * sampleRate)));
     rackActive.reset(sampleRate, 0.02);
     rackActive.setCurrentAndTargetValue(rackBypassParameter->load() > 0.5f ? 0.0f : 1.0f);
     const auto mix = values[spx::combinedMix] * 0.01f;
@@ -430,6 +436,12 @@ void MagicFootAudioProcessor::releaseResources()
     combinedModulation.reset();
 }
 
+static void recordPeak(std::atomic<float>& meter, float peak)
+{
+    auto previous = meter.load(std::memory_order_relaxed);
+    while (previous < peak && !meter.compare_exchange_weak(previous, peak, std::memory_order_relaxed)) {}
+}
+
 void MagicFootAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
                                            juce::MidiBuffer& midiMessages)
 {
@@ -446,10 +458,50 @@ void MagicFootAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
                                                     ? 0.0f : 1.0f);
         }
     }
+    if (buffer.getNumSamples() == 0) return;
+    float peak = 0;
+    for (int c = 0; c < getTotalNumInputChannels(); ++c)
+        peak = std::max(peak, buffer.getMagnitude(c, 0, buffer.getNumSamples()));
+    recordPeak(inputPeak, peak);
+    const auto gain = juce::Decibels::decibelsToGain(trimDb->load() + outputDb->load());
+    if (restoredState && isNonRealtime())
+    {
+        outputGain.setCurrentAndTargetValue(gain);
+        peakGain = 1;
+    }
+    outputGain.setTargetValue(gain);
+    renderRack(buffer);
+    recordPeak(outputPeak, buffer.getMagnitude(0, buffer.getNumSamples()));
+}
+
+void MagicFootAudioProcessor::finishRack(juce::AudioBuffer<float>& buffer)
+{
+    // Linked sample-peak limiter, instant attack and 100 ms release. No added latency.
+    constexpr float ceiling = 0.89125094f; // -1 dBFS
+    auto* const* data = buffer.getArrayOfWritePointers();
+    const int channels = getTotalNumOutputChannels();
+    for (int i = 0; i < buffer.getNumSamples(); ++i)
+    {
+        const float gain = outputGain.getNextValue();
+        float peak = 0;
+        for (int c = 0; c < channels; ++c)
+        {
+            data[c][i] *= gain;
+            peak = std::max(peak, std::abs(data[c][i]));
+        }
+        peakGain += (1 - peakGain) * releaseStep;
+        if (peak * peakGain > ceiling) peakGain = ceiling / peak;
+        for (int c = 0; c < channels; ++c) data[c][i] *= peakGain;
+    }
+}
+
+void MagicFootAudioProcessor::renderRack(juce::AudioBuffer<float>& buffer)
+{
     rackActive.setTargetValue(rackBypassParameter->load(std::memory_order_relaxed) > 0.5f ? 0.0f : 1.0f);
     if (!rackActive.isSmoothing() && rackActive.getCurrentValue() == 1.0f)
     {
         processRack(buffer);
+        finishRack(buffer);
         return;
     }
 
@@ -470,6 +522,7 @@ void MagicFootAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
         float* channels[] { left, right };
         juce::AudioBuffer<float> chunk(channels, outputs, count);
         processRack(chunk);
+        finishRack(chunk);
         for (int i = 0; i < count; ++i)
         {
             const auto active = rackActive.getNextValue();
@@ -574,6 +627,12 @@ void MagicFootAudioProcessor::processBlockBypassed(juce::AudioBuffer<float>& buf
     collectMidiControls(midiMessages);
     if (getTotalNumInputChannels() == 1 && getTotalNumOutputChannels() == 2)
         buffer.copyFrom(1, 0, buffer, 0, 0, buffer.getNumSamples());
+    if (buffer.getNumSamples() > 0)
+    {
+        const auto peak = buffer.getMagnitude(0, buffer.getNumSamples());
+        recordPeak(inputPeak, peak);
+        recordPeak(outputPeak, peak);
+    }
 }
 
 juce::AudioProcessorEditor* MagicFootAudioProcessor::createEditor()
@@ -709,6 +768,8 @@ void MagicFootAudioProcessor::setStateInformation(const void* data, int sizeInBy
                 }
             };
             addMissingParameter(delayEnabledParameterID);
+            addMissingParameter(trimID, 0.0f);
+            addMissingParameter(outputID, 0.0f);
             addMissingParameter(rackBypassParameterID);
             addMissingParameter(routingParameterID);
             addMissingParameter(lowCutParameterID);
@@ -918,6 +979,19 @@ bool MagicFootAudioProcessor::applyAmpPatch(const Ub99Bank::Patch& patch, std::s
     return true;
 }
 
+void MagicFootAudioProcessor::setFactoryTrim(std::size_t index)
+{
+    // Negated mean RMS gain (dB) of soft and strong plucks in factoryPatches order.
+    // Imported patches start at unity.
+    static constexpr float trims[] {
+        5.8f, -0.6f, -3.2f, -3.6f, -3.7f, -7.3f, -7.2f, -2.8f, -2.6f, -6.9f, -2.2f,
+        -1.4f, 3.0f, 1.7f, -1.0f, 2.6f, 0.8f, 2.1f, 2.1f, 2.0f, -6.5f, -9.8f,
+        1.9f, -6.1f, 3.0f, -2.1f, 4.2f, 0.7f, 0.1f, -7.8f, -4.8f, -0.5f, 1.1f
+    };
+    static_assert(std::size(trims) == spx::originalFactoryPatchCount + spx::songFactoryPatchCount);
+    setImportedParameter(trimID, index < std::size(trims) ? trims[index] : 0.0f);
+}
+
 bool MagicFootAudioProcessor::applySongFactoryPreset(std::size_t index, std::string& error)
 {
     struct Rig
@@ -959,7 +1033,7 @@ bool MagicFootAudioProcessor::applySongFactoryPreset(std::size_t index, std::str
     for (auto* parameter : getParameters())
     {
         auto* ranged = static_cast<juce::RangedAudioParameter*>(parameter);
-        if (ranged->getParameterID() == rackBypassParameterID)
+        if (ranged->getParameterID() == rackBypassParameterID || ranged->getParameterID() == outputID)
             continue;
         parameter->beginChangeGesture();
         parameter->setValueNotifyingHost(parameter->getDefaultValue());
@@ -1063,6 +1137,7 @@ bool MagicFootAudioProcessor::applySongFactoryPreset(std::size_t index, std::str
         }
     }
     error.clear();
+    setFactoryTrim(spx::originalFactoryPatchCount + index);
     return true;
 }
 
@@ -1361,6 +1436,11 @@ MagicFootAudioProcessor::createParameterLayout()
         juce::ParameterID { calibration.id, 1 }, calibration.name,
         juce::NormalisableRange<float>(calibration.minimum, calibration.maximum),
         calibration.initial, juce::AudioParameterFloatAttributes().withLabel(calibration.unit)));
+    for (auto id : { trimID, outputID })
+        layout.add(std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID { id, 1 }, id == trimID ? "Patch Trim" : "Global Output",
+            juce::NormalisableRange<float>(id == trimID ? -24.0f : -60.0f, 12.0f, 0.1f),
+            0.0f, juce::AudioParameterFloatAttributes().withLabel("dB")));
     return layout;
 }
 

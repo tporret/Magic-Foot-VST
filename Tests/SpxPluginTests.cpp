@@ -216,54 +216,85 @@ bool testDefaultDelayWetLevel()
     return db > -2.5 && db < 2.5;
 }
 
+bool testOutputStage()
+{
+    MagicFootAudioProcessor processor;
+    auto* global = processor.parameters.getParameter(MagicFootAudioProcessor::outputID);
+    global->setValueNotifyingHost(1);
+    std::string error;
+    if (!processor.applySongFactoryPreset(0, error) || global->getValue() != 1) return false;
+    processor.parameters.getParameter(MagicFootAudioProcessor::trimID)->setValueNotifyingHost(1);
+    processor.prepareToPlay(48000, 256);
+    juce::AudioBuffer<float> buffer(2, 256);
+    juce::MidiBuffer midi;
+    for (int i = 0; i < 256; ++i)
+        for (int c = 0; c < 2; ++c)
+            buffer.setSample(c, i, 0.8f * std::sin(0.1f * i));
+    processor.processBlock(buffer, midi);
+    const auto peak = buffer.getMagnitude(0, 256);
+    return peak > 0.891f && peak <= 0.89126f && processor.inputPeak.load() > 0.79f
+        && processor.outputPeak.load() == peak;
+}
+
 bool testFactoryPatchLevels()
 {
-    bool ok = true;
+    bool ok = testOutputStage();
     const auto patches = spx::factoryPatches();
-    for (std::size_t index = 0; index < patches.size(); ++index)
+    for (const bool soft : { false, true })
     {
-        const auto& patch = patches[index];
-        MagicFootAudioProcessor processor;
-        std::string error;
-        const auto applied = index >= spx::originalFactoryPatchCount
-            ? processor.applySongFactoryPreset(index - spx::originalFactoryPatchCount, error)
-            : spx::supportsCombinedPatch(patch) ? processor.applyCombinedPatch(patch, error)
-            : spx::supportsAmpPatch(patch) ? processor.applyAmpPatch(patch, error)
-                                           : processor.applySpxPatch(patch, error);
-        if (!applied) return false;
-        processor.prepareToPlay(48000, 256);
-        juce::AudioBuffer<float> buffer(2, 256);
-        juce::MidiBuffer midi;
-        double in = 0, out = 0;
-        float peak = 0;
-        bool finite = true;
-        constexpr int blocks = 750;
-        for (int block = 0; block < blocks; ++block)
+        for (std::size_t index = 0; index < patches.size(); ++index)
         {
-            for (int i = 0; i < 256; ++i)
+            const auto& patch = patches[index];
+            MagicFootAudioProcessor processor;
+            std::string error;
+            const auto applied = index >= spx::originalFactoryPatchCount
+                ? processor.applySongFactoryPreset(index - spx::originalFactoryPatchCount, error)
+                : spx::supportsCombinedPatch(patch) ? processor.applyCombinedPatch(patch, error)
+                : spx::supportsAmpPatch(patch) ? processor.applyAmpPatch(patch, error)
+                                               : processor.applySpxPatch(patch, error);
+            if (!applied) return false;
+            if (index < spx::originalFactoryPatchCount) processor.setFactoryTrim(index);
+            processor.prepareToPlay(48000, 256);
+            juce::AudioBuffer<float> buffer(2, 256);
+            juce::MidiBuffer midi;
+            double in = 0, out = 0;
+            float peak = 0;
+            bool finite = true;
+            constexpr int blocks = 750;
+            for (int block = 0; block < blocks; ++block)
             {
-                const auto t = std::fmod((block * 256 + i) / 48000.0, 0.37);
-                float x = 0;
-                for (int h = 1; h <= 6; ++h)
-                    x += static_cast<float>(0.3 / h * std::exp(-t * 6) * std::sin(2 * juce::MathConstants<double>::pi * 110 * h * t));
-                buffer.setSample(0, i, x);
-                buffer.setSample(1, i, x);
-                if (block >= blocks / 2) in += 2.0 * x * x;
-            }
-            processor.processBlock(buffer, midi);
-            if (block >= blocks / 2)
-                for (int channel = 0; channel < 2; ++channel)
-                    for (int i = 0; i < 256; ++i)
+                for (int i = 0; i < 256; ++i)
+                {
+                    const auto t = std::fmod((block * 256 + i) / 48000.0, 0.37);
+                    float x = 0;
+                    for (int h = 1; h <= 6; ++h)
+                        x += static_cast<float>(0.3 / h * std::exp(-t * 6) * std::sin(2 * juce::MathConstants<double>::pi * 110 * h * t));
+                    if (soft)
                     {
-                        const auto y = buffer.getSample(channel, i);
-                        finite = finite && std::isfinite(y);
-                        peak = std::max(peak, std::abs(y));
-                        out += y * y;
+                        const double time = (block * 256 + i) / 48000.0;
+                        x = static_cast<float>(0.08 * (std::sin(691.15 * time) + 0.6 * std::sin(1036 * time)
+                            + 0.4 * std::sin(2073 * time) + 0.2 * std::sin(4150 * time))
+                            * std::exp(-4 * std::fmod(time, 0.5)));
                     }
+                    buffer.setSample(0, i, x);
+                    buffer.setSample(1, i, x);
+                    if (block >= blocks / 2) in += 2.0 * x * x;
+                }
+                processor.processBlock(buffer, midi);
+                if (block >= blocks / 2)
+                    for (int channel = 0; channel < 2; ++channel)
+                        for (int i = 0; i < 256; ++i)
+                        {
+                            const auto y = buffer.getSample(channel, i);
+                            finite = finite && std::isfinite(y);
+                            peak = std::max(peak, std::abs(y));
+                            out += y * y;
+                        }
+            }
+            const auto db = 10 * std::log10(out / in);
+            std::cout << (soft ? "Soft " : "Strong ") << "Factory '" << patch.name << "' level: " << db << " dB, peak " << peak << "\n";
+            ok = ok && finite && db > -8 && db < 8 && peak <= 0.89126f;
         }
-        const auto db = 10 * std::log10(out / in);
-        std::cout << "Factory '" << patch.name << "' level: " << db << " dB, peak " << peak << "\n";
-        ok = ok && finite && db > -8 && db < 8 && peak < 4;
     }
     return ok;
 }
@@ -451,7 +482,8 @@ bool testCombinedPatch()
         for (int block = 0; block < 375; ++block)
         {
             buffer.clear();
-            if (block == 0) buffer.setSample(0, 0, 1);
+            // Keep the routing impulse below the output limiter.
+            if (block == 0) buffer.setSample(0, 0, 0.5f);
             for (int i = 0; i < 64; ++i) buffer.setSample(1, i, 9);
             processor.processBlock(buffer, midi);
             for (int i = 0; i < 64; ++i)
@@ -475,8 +507,8 @@ bool testCombinedPatch()
             return false;
         difference += std::abs(serial[i] - parallel[i]);
     }
-    if (difference < 0.01 || std::abs(parallel[0] - 1) > 0.0001f
-        || std::abs(parallel[1] - 1) > 0.0001f) return false;
+    if (difference < 0.01 || std::abs(parallel[0] - 0.5f) > 0.0001f
+        || std::abs(parallel[1] - 0.5f) > 0.0001f) return false;
 
     MagicFootAudioProcessor processor;
     std::string error;
@@ -562,6 +594,8 @@ bool testUserPresets(MagicFootAudioProcessor& processor, const juce::File& direc
 
     delay->setValueNotifyingHost(0);
     for (auto* parameter : processor.getParameters()) parameter->setValueNotifyingHost(0.0f);
+    // Loading a patch must preserve the current global output.
+    expected[static_cast<std::size_t>(processor.parameters.getParameter(MagicFootAudioProcessor::outputID)->getParameterIndex())] = 0;
     if (const auto result = presets.load(saved); result.failed())
     {
         std::cerr << "Preset load failed: " << result.getErrorMessage() << '\n';

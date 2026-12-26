@@ -17,6 +17,11 @@ class MagicFootAudioProcessor final : public juce::AudioProcessor,
                                       private juce::Timer
 {
 public:
+    static constexpr auto trimID = "patchTrimDb";
+    static constexpr auto outputID = "globalOutputDb";
+    std::atomic<float> inputPeak { 0 }, outputPeak { 0 };
+    void setFactoryTrim(std::size_t index);
+
     static constexpr std::size_t tapCount = MultiTapDelay::tapCount;
     static constexpr auto delayEnabledParameterID = "delayEnabled";
     static constexpr auto rackBypassParameterID = "rackBypass";
@@ -97,6 +102,12 @@ public:
     juce::AudioProcessorValueTreeState parameters;
 
 private:
+    std::atomic<float> *trimDb = nullptr, *outputDb = nullptr;
+    juce::SmoothedValue<float> outputGain;
+    float peakGain = 1, releaseStep = 0;
+    void renderRack(juce::AudioBuffer<float>&);
+    void finishRack(juce::AudioBuffer<float>&);
+
     mutable juce::CriticalSection presetBrowserLock;
     juce::ValueTree presetBrowserState { presetBrowserStateType };
     std::atomic<unsigned int> presetBrowserRevision { 0 };
