@@ -3,9 +3,12 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 
 #include "Ub99Bank.h"
+#include "MidiLearn.h"
 #include "dsp/AmpEngine.h"
 #include "dsp/MultiTapDelay.h"
 #include "dsp/SpxEffects.h"
+#include "dsp/InputCheck.h"
+#include "dsp/Ceiling.h"
 
 #include <array>
 #include <atomic>
@@ -96,14 +99,23 @@ public:
     juce::Result loadNamFile(const juce::File& file);
     juce::ValueTree getNamState(const juce::File& relativeTo = {}) const;
     void restoreNamState(const juce::ValueTree& state, const juce::File& relativeTo = {});
+    MidiLearn midiMap;
+    amp::InputCheck inputCheck;
+    float gateMeter() const { return gateMeterGain.load(std::memory_order_relaxed); }
+    float protectionMeter() const { return limiterMeterGain.load(std::memory_order_relaxed); }
     juce::String getNamStatus() const;
     juce::String getNamPath() const;
 
     juce::AudioProcessorValueTreeState parameters;
 
 private:
-    std::atomic<float> *trimDb = nullptr, *outputDb = nullptr;
+    std::atomic<float> *trimDb = nullptr;
     juce::SmoothedValue<float> outputGain;
+    mastering::Ceiling studioLimiter;
+    bool useStudio = false;
+    std::atomic<float> gateMeterGain {1}, limiterMeterGain {1};
+    float blockGain = 1;
+    bool studioSelected() const noexcept { return ampParameters[amp::protection]->load() > 0.5f; }
     float peakGain = 1, releaseStep = 0;
     void renderRack(juce::AudioBuffer<float>&);
     void finishRack(juce::AudioBuffer<float>&);
@@ -139,16 +151,14 @@ private:
     std::unique_ptr<std::atomic<bool>[]> parameterModified;
     int trackedParameterCount = 0;
     std::atomic<int> suppressEditTracking { 0 };
-    std::array<juce::RangedAudioParameter*, 3> midiContinuousParameters {};
-    std::array<juce::RangedAudioParameter*, 5> midiSwitchParameters {};
-    std::array<std::atomic<int>, 3> pendingMidiValues { -1, -1, -1 };
-    std::array<std::atomic<unsigned int>, 5> pendingMidiToggles {};
-    std::array<std::array<bool, 16>, 5> midiSwitchDown {};
     MultiTapDelay delay;
     spx::Effects spxEffects;
     spx::Effects combinedReverb, combinedModulation;
     juce::SmoothedValue<float> combinedDelayLevel, combinedReverbLevel;
     juce::SmoothedValue<float> rackActive;
+    amp::DryAlignment dryAlignment;
+    int namDelay() const noexcept;
+    void refreshLatency();
     std::array<std::atomic<float>*, spx::parameterCount> spxParameters {};
     spx::Values getSpxParameters() const;
     amp::Engine ampEngine;
@@ -160,13 +170,9 @@ private:
     std::atomic<bool> pendingOfflineStateSnap { false };
     int modModeParameterIndex = -1;
     std::atomic<bool> modModeChangedByUser { false };
-    std::atomic<float>* delayEnabledParameter = nullptr;
-    std::atomic<float>* rackBypassParameter = nullptr;
     std::atomic<float>* routingParameter = nullptr;
     std::atomic<float>* lowCutParameter = nullptr;
     std::atomic<float>* highCutParameter = nullptr;
-    std::atomic<float>* mixParameter = nullptr;
-    std::atomic<float>* feedbackParameter = nullptr;
     std::atomic<float>* ampMultiChainParameter = nullptr;
     std::atomic<float>* highRatioParameter = nullptr;
     std::array<std::atomic<float>*, tapCount> tapEnabledParameters {};

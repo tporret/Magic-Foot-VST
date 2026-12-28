@@ -24,6 +24,8 @@ enum Parameter : std::size_t
     symHighPass, symLowPass, parallelMix, parallelBalance,
     // Flange / Stereo Phasing regeneration (Magicstomp MULTI Flange / Phaser FB).
     modFeedback,
+    pitchEngine, microCross, microWidth, phaseStages, phaseOffset, phaseVoice,
+    revEngine, infinityFreeze, infinitySize, infinityRate, infinityDepth,
     parameterCount
 };
 

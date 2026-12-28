@@ -4,6 +4,7 @@
 #include "NamCapture.h"
 
 #include <array>
+#include <vector>
 #include <cstddef>
 
 // Magicstomp AMP MULTI / DIST MULTI front end: input trim -> compressor -> noise gate ->
@@ -18,7 +19,9 @@ enum Parameter : std::size_t
     preEq3Freq, preEq3Gain, preEq3Q,
     postEq1Freq, postEq1Gain, postEq1Q, postEq2Freq, postEq2Gain, postEq2Q,
     postEq3Freq, postEq3Gain, postEq3Q, postEq4Freq, postEq4Gain, postEq4Q,
-    cabinet, namEnabled, namInputCalDbu, parameterCount
+    cabinet, namEnabled, namInputCalDbu,
+    gateMode, gateHysteresis, gateRange, gateFilter,
+    protection, ceilingDb, ceilingRelease, parameterCount
 };
 
 struct ParameterInfo
@@ -70,6 +73,27 @@ struct Calibration
 };
 Calibration defaultCalibration();
 
+// Covers the worst supported conversion (8 kHz model), including rounding.
+class DryAlignment
+{
+public:
+    void prepare(double rate, std::size_t extra = 0) {
+        history.assign(34 + extra + static_cast<std::size_t>(rate / 250), {});
+        cursor = 0;
+    }
+    void tick(float& l, float& r, int delay) noexcept {
+        if (history.empty()) return;
+        history[cursor] = { l, r };
+        const auto& frame = history[(cursor + history.size() - static_cast<std::size_t>(delay)) % history.size()];
+        l = frame[0];
+        r = frame[1];
+        if (++cursor == history.size()) cursor = 0;
+    }
+private:
+    std::vector<std::array<float,2>> history;
+    std::size_t cursor = 0;
+};
+
 class Engine
 {
 public:
@@ -81,6 +105,7 @@ public:
     void process(float* const* channels, int inputChannels, int outputChannels, int numSamples,
                  const Values& values, const comp::Values* compressorValues = nullptr);
     // Current compressor gain reduction (dB, >= 0); 0 while the amp stage is off.
+    float getGateGain() const { return active > 0 && gateActive ? gateGain : 1.f; }
     float getCompressorGainReductionDb() const { return active > 0 ? compressor.getGainReductionDb() : 0.0f; }
     NamCapture& capture() { return namCapture; }
     const NamCapture& capture() const { return namCapture; }
@@ -114,9 +139,12 @@ private:
     float bias = 0, biasOffset = 0, dcState = 0, dcCoefficient = 0;
     Curve curve = Curve::soft;
     bool cabActive = false, gateActive = false;
+    bool gateOpen = false;
+    float gateClose = 0, gateFloor = 0, detectorLow = 0, detectorCoefficient = 0;
     float gateThresholdLinear = 0, gateGain = 1, envelope = 0, envelopeRelease = 0;
     float gateAttackCoefficient = 1, gateDecayCoefficient = 1, holdSamples = 0, holdCounter = 0;
     comp::Engine compressor;
+    DryAlignment dryAlignment;
     NamCapture namCapture;
 };
 }

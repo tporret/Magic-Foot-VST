@@ -24,7 +24,12 @@ struct Model : dsp::SincKernel
     std::int64_t hostIndex = -1, coreIndex = -1;
     std::array<float, historySize> inputHistory {}, outputHistory {};
     std::vector<float> inputKernel, outputKernel;
-    bool failed = false;
+    static constexpr int block = 32;
+    std::vector<float> src, dst;
+    int latency = 0;
+    double pad = 0;
+    float previousDb = 0, gain = 1;
+    bool failed = false, first = true;
 
     Model(const nlohmann::json& json, double hostRate)
     {
@@ -39,40 +44,62 @@ struct Model : dsp::SincKernel
         if (!std::isfinite(inputLevelDbu))
             throw std::runtime_error("Invalid NAM input_level_dbu.");
         core->SetPrewarmOnReset(true);
-        core->Reset(rate, 1);
+
         ratio = rate / hostRate;
+        const int capacity = static_cast<int>(std::ceil(block * ratio)) + 2;
+        src.resize(capacity);
+        dst.resize(capacity);
+        core->Reset(rate, capacity);
         if (ratio != 1)
         {
+            const double delay = halfKernel + halfKernel / ratio;
+            latency = static_cast<int>(std::ceil(delay));
+            pad = latency - delay;
             const auto bandwidth = std::min(hostRate, rate) * 0.45;
             makeKernel(inputKernel, bandwidth / hostRate);
             makeKernel(outputKernel, bandwidth / rate);
         }
     }
 
-    float run(float x)
+    void render(const float* input, float* output, int count, float db)
     {
-        NAM_SAMPLE input = x, output = 0;
-        auto* in = &input;
-        auto* out = &output;
-        core->process(&in, &out, 1);
-        return static_cast<float>(output);
-    }
-
-    float process(float x)
-    {
-        if (ratio == 1) return run(x);
-        ++hostIndex;
-        inputHistory[static_cast<std::size_t>(hostIndex) % historySize] = x;
-        // Integer sample indices avoid long-session accumulated phase drift.
-        while (static_cast<double>(coreIndex + 1) / ratio <= static_cast<double>(hostIndex))
+        db -= inputLevelDbu;
+        const float target = !first && previousDb == db ? gain : std::pow(10.f, db / 20.f);
+        if (first) gain = target;
+        first = false;
+        previousDb = db;
+        const float step = (target - gain) / static_cast<float>(count);
+        int frames[block];
+        int used = 0;
+        const auto start = hostIndex + 1;
+        for (int i = 0; i < count; ++i)
         {
-            const auto time = static_cast<double>(coreIndex + 1) / ratio;
-            const auto y = run(interpolate(inputHistory, hostIndex, time - halfKernel, inputKernel));
-            ++coreIndex;
-            outputHistory[static_cast<std::size_t>(coreIndex) % historySize] = y;
+            gain += step;
+            const float x = input[i] * gain;
+            if (ratio == 1) { src[used++] = x; continue; }
+            inputHistory[static_cast<std::size_t>(++hostIndex) % historySize] = x;
+            while (static_cast<double>(coreIndex + used + 1) / ratio <= static_cast<double>(hostIndex))
+            {
+                const double t = static_cast<double>(coreIndex + used + 1) / ratio;
+                src[used++] = interpolate(inputHistory, hostIndex, t - halfKernel - pad, inputKernel);
+            }
+            frames[i] = used;
         }
-        return interpolate(outputHistory, coreIndex,
-                           static_cast<double>(hostIndex) * ratio - halfKernel, outputKernel);
+        gain = target;
+        auto* in = src.data();
+        auto* out = dst.data();
+        if (used) core->process(&in, &out, used);
+        if (ratio == 1) { std::copy_n(out, count, output); return; }
+        // Publish only frames available at each host instant. This preserves causality
+        // and prevents read-ahead from overwriting history for large rate ratios.
+        int cursor = 0;
+        for (int i = 0; i < count; ++i)
+        {
+            while (cursor < frames[i])
+                outputHistory[static_cast<std::size_t>(++coreIndex) % historySize] = out[cursor++];
+            output[i] = interpolate(outputHistory, coreIndex,
+                                    static_cast<double>(start + i) * ratio - halfKernel, outputKernel);
+        }
     }
 };
 
@@ -110,9 +137,18 @@ struct NamCapture::Impl
     double hostRate = 44100;
     bool pending = false, stopping = false;
     std::atomic<bool> restorePending { false };
-    std::atomic<Model*> published { nullptr }, hazard { nullptr };
+    std::atomic<Model*> published { nullptr };
+    std::atomic<Model*> pins[2] { nullptr, nullptr };
+    std::atomic<int> latency { 0 };
+    int live = 0, fade = 0, length = 1, warm = 0;
+    void unpin()
+    {
+        pins[0].store(nullptr);
+        pins[1].store(nullptr);
+        fade = warm = 0;
+    }
     std::atomic<Model*> failedModel { nullptr };
-    Model* pinned = nullptr;
+
     std::vector<std::unique_ptr<Model>> models;
     std::thread worker;
 
@@ -131,7 +167,7 @@ struct NamCapture::Impl
     {
         models.erase(std::remove_if(models.begin(), models.end(), [this](const auto& model)
         {
-            return model.get() != published.load() && model.get() != hazard.load();
+            return model.get() != published.load() && model.get() != pins[0].load() && model.get() != pins[1].load();
         }), models.end());
     }
 
@@ -142,6 +178,7 @@ struct NamCapture::Impl
         {
             if (saved.path.empty() && saved.relativePath.empty() && saved.json.empty())
             {
+                latency.store(0);
                 published.store(nullptr);
                 message = "NO CAPTURE";
             }
@@ -160,6 +197,7 @@ struct NamCapture::Impl
                 auto* pointer = model.get();
                 models.push_back(std::move(model));
                 saved.json = std::move(text);
+                latency.store(pointer->latency);
                 published.store(pointer);
                 message = json.contains("sample_rate") ? "READY" : "READY (legacy rate: 48 kHz)";
             }
@@ -170,6 +208,7 @@ struct NamCapture::Impl
         catch (const std::exception& error)
         {
             // Never play a previous capture under a new filename after a failed restore.
+            latency.store(0);
             published.store(nullptr);
             reclaim();
             message = std::string("NAM ERROR: ") + error.what();
@@ -212,7 +251,7 @@ void NamCapture::restore(const State& state)
         std::lock_guard<std::mutex> lock(impl->mutex);
         impl->saved = state;
         impl->message = "LOADING...";
-        impl->published.store(nullptr);
+        // Keep the last good model running until its replacement is built.
         impl->pending = true;
         impl->restorePending.store(true, std::memory_order_release);
     }
@@ -222,6 +261,8 @@ void NamCapture::restore(const State& state)
 void NamCapture::prepare(double hostRate)
 {
     std::lock_guard<std::mutex> lock(impl->mutex);
+    impl->unpin();
+    impl->length = std::max(1, static_cast<int>(hostRate * .01));
     impl->hostRate = hostRate;
     impl->pending = false;
     impl->build();
@@ -229,6 +270,7 @@ void NamCapture::prepare(double hostRate)
 
 void NamCapture::finishPendingRestore()
 {
+    impl->unpin();
     if (!impl->restorePending.load(std::memory_order_acquire))
         return;
     std::lock_guard<std::mutex> lock(impl->mutex);
@@ -260,27 +302,67 @@ std::string NamCapture::status() const
     return impl->message;
 }
 
+int NamCapture::latencySamples() const noexcept { return impl->latency.load(); }
+
 void NamCapture::beginBlock()
 {
-    auto* pointer = impl->published.load();
-    impl->hazard.store(pointer);
-    impl->pinned = pointer == impl->published.load() ? pointer : nullptr;
+    auto& state = *impl;
+    auto* next = state.published.load();
+    if (!next) { state.unpin(); return; }
+    auto* old = state.pins[state.live].load();
+    if (old == next || state.fade) return;
+    // Each model stays in the same hazard slot throughout its lifetime in the renderer.
+    const int spare = 1 - state.live;
+    state.pins[spare].store(next);
+    if (next != state.published.load()) { state.pins[spare].store(nullptr); return; }
+    state.live = spare;
+    if (old) { state.warm = next->latency; state.fade = state.length; }
 }
 
-float NamCapture::process(float input, float driveDb, float referenceDbu)
+void NamCapture::processBlock(const float* src, float* dst, int count, float driveDb, float referenceDbu)
 {
-    if (impl->pinned == nullptr || impl->pinned->failed) return 0;
-    const auto db = referenceDbu - impl->pinned->inputLevelDbu + driveDb;
-    const auto output = impl->pinned->process(input * std::pow(10.0f, db / 20.0f));
-    if (std::isfinite(output)) return output;
-    impl->pinned->failed = true;
-    impl->failedModel.store(impl->pinned);
-    return 0;
+    auto& state = *impl;
+    auto run = [&](Model* model, float* out, int n)
+    {
+        if (!model || model->failed) { std::fill_n(out, n, 0.f); return; }
+        model->render(src, out, n, driveDb + referenceDbu);
+        for (int i = 0; i < n; ++i)
+            if (!std::isfinite(out[i]))
+            {
+                model->failed = true;
+                state.failedModel.store(model);
+                std::fill(out + i, out + n, 0.f);
+                break;
+            }
+    };
+    while (count > 0)
+    {
+        const auto n = std::min(count, Model::block);
+        float prior[Model::block];
+        if (state.fade) run(state.pins[1-state.live].load(), prior, n);
+        run(state.pins[state.live].load(), dst, n);
+        for (int i = 0; i < n && state.fade; ++i)
+        {
+            if (state.warm) { --state.warm; dst[i] = prior[i]; continue; }
+            const float t = 1.f - static_cast<float>(--state.fade) / static_cast<float>(state.length);
+            dst[i] = prior[i] + t * (dst[i] - prior[i]);
+            if (!state.fade) state.pins[1-state.live].store(nullptr);
+        }
+        src += n;
+        dst += n;
+        count -= n;
+    }
+}
+
+float NamCapture::process(float x, float driveDb, float referenceDbu)
+{
+    float out;
+    processBlock(&x, &out, 1, driveDb, referenceDbu);
+    return out;
 }
 
 void NamCapture::endBlock()
 {
-    impl->pinned = nullptr;
-    impl->hazard.store(nullptr);
+    // Pins persist across callback boundaries so old audio remains available for a fade.
 }
 }

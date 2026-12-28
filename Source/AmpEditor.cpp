@@ -19,11 +19,38 @@ juce::String valueText(const Info& info, double value)
     const juce::String unit(info.unit);
     const auto fixed = [](double v, int places) { return juce::String::formatted("%.*f", places, std::abs(v) < 0.005 ? 0.0 : v); };
     if (unit == "Hz") return value >= 1000 ? fixed(value / 1000, 2) + " kHz" : fixed(value, 0) + " Hz";
+    if (unit == "dBTP") return fixed(value, 1) + " dBTP";
     if (unit == "dB") return (value >= 0.05 ? "+" : "") + fixed(value, 1) + " dB";
     if (unit == "ms") return value >= 1000 ? fixed(value / 1000, 2) + " s" : fixed(value, value < 10 ? 1 : 0) + " ms";
     if (juce::String(info.name).endsWith(" Q")) return "Q " + fixed(value, 2);
     return fixed(value, 1);
 }
+}
+
+namespace
+{
+// Instrument inputs at minimum gain, pad and boost off. Values shared with RigX.
+struct Interface { const char* name; float dbu; };
+constexpr Interface profiles[] {
+    // https://userguides.focusrite.com/hc/en-gb/articles/17505454908562-Scarlett-Solo-4th-Gen-Specifications
+    { "Focusrite Scarlett Solo (4th Gen)", 12.0f },
+    // https://userguides.focusrite.com/hc/en-gb/articles/23031328747026-2i2-3rd-Gen-specifications
+    { "Focusrite Scarlett 2i2 (3rd Gen)", 12.5f },
+    // https://userguides.focusrite.com/hc/en-gb/articles/19640392541202-Scarlett-2i2-4th-Gen-Specifications
+    { "Focusrite Scarlett 2i2 (4th Gen)", 12.0f },
+    // https://cdn-data.motu.com/manuals/usb-c-audio/M_Series_User_Guide.pdf#page=28
+    { "MOTU M2 (front instrument)", 16.0f },
+    // https://cdn-data.motu.com/manuals/usb-c-audio/M_Series_User_Guide.pdf#page=28
+    { "MOTU M4 (front instrument)", 16.0f },
+    // https://support.audient.com/hc/en-us/articles/360055048851-iD4-MKII-Technical-Specifications
+    { "Audient iD4 MKII (DI)", 12.0f },
+    // https://support.audient.com/hc/en-us/articles/360054621132-iD14-MKII-Technical-Specifications
+    { "Audient iD14 MKII (DI)", 12.0f },
+    // https://ikmultimedia.com/products/axeio/?pkey=axe-io
+    { "IK AXE I/O (instrument 1/2)", 14.0f },
+    // https://ikmultimedia.com/products/axeioone?p=specs
+    { "IK AXE I/O ONE", 10.5f },
+};
 }
 
 AmpEditor::AmpEditor(juce::AudioProcessorValueTreeState& parameters, std::atomic<float>* gainReductionMeter,
@@ -108,12 +135,16 @@ AmpEditor::AmpEditor(juce::AudioProcessorValueTreeState& parameters, std::atomic
         }
     };
     for (std::size_t i = 0; i < amp::parameterCount; ++i)
-        setup(i, amp::parameterInfo()[i], i >= amp::preEq1Freq && i <= amp::postEq4Q, false);
+        setup(i, amp::parameterInfo()[i], i >= amp::preEq1Freq && i <= amp::postEq4Q, i >= amp::gateMode);
     for (std::size_t i = 0; i < comp::parameterCount; ++i)
         setup(amp::parameterCount + i, comp::parameterInfo()[i], false, true);
     controls[compControl(comp::enabled)].toggle.setButtonText("Compressor");
     controls[compControl(comp::enabled)].toggle.setTooltip(
         "MULTI compressor ahead of the noise gate; off (or 1:1 at 0 dB) is a clean bypass.");
+    controls[amp::gateMode].choice.setTooltip("Set Gate Threshold above zero to enable gating.");
+    controls[amp::protection].choice.setTooltip("Live: zero latency. Ceiling: 4x true-peak detection and 128 samples of lookahead. Switch while stopped.");
+    controls[amp::gateRange].slider.setTooltip("Maximum attenuation when closed. Higher values mute more noise.");
+    controls[amp::gateFilter].slider.setTooltip("High-pass the detector only, leaving the guitar tone intact. Zero disables it.");
     controls[amp::enabled].toggle.setButtonText("Amp / Dist Enabled");
     controls[amp::namEnabled].toggle.setVisible(false);
     controls[amp::namEnabled].label.setVisible(false);
@@ -152,6 +183,28 @@ AmpEditor::AmpEditor(juce::AudioProcessorValueTreeState& parameters, std::atomic
     namFilename.setJustificationType(juce::Justification::centredLeft);
     addChildComponent(loadNamButton);
     addChildComponent(namFilename);
+    interfaceProfile.setName("NAM interface");
+    interfaceProfile.setTextWhenNothingSelected("Interface / manual");
+    interfaceProfile.setTooltip("Hi-Z input at minimum gain with pad and boost off. Sets Input Cal.");
+    for (const auto& item : profiles)
+        interfaceProfile.addItem(item.name, interfaceProfile.getNumItems()+1);
+    interfaceProfile.onChange = [this] {
+        const auto id = interfaceProfile.getSelectedId();
+        if (id) setValue(amp::namInputCalDbu, profiles[id-1].dbu);
+    };
+    addChildComponent(interfaceProfile);
+    checkInput.setTooltip("Play hard for ten seconds to check input headroom. Click again to cancel.");
+    checkInput.onClick = [this] {
+        if (!this->processor) return;
+        checking = !checking;
+        if (checking) this->processor->inputCheck.start(); else this->processor->inputCheck.cancel();
+        checkInput.setButtonText(checking ? "Cancel" : "Test 10s");
+        checkResult.setText(checking ? "Play your loudest chords" : "", juce::dontSendNotification);
+    };
+    addChildComponent(checkInput);
+    checkResult.setFont(MagicFootTheme::mono(11.f));
+    checkResult.setColour(juce::Label::textColourId, MagicFootTheme::lime);
+    addChildComponent(checkResult);
     preCurve.setTitle("Pre-Clipping EQ Curve");
     postCurve.setTitle("Post-Clipping EQ Curve");
     addAndMakeVisible(preCurve);
@@ -163,6 +216,7 @@ AmpEditor::AmpEditor(juce::AudioProcessorValueTreeState& parameters, std::atomic
 AmpEditor::~AmpEditor()
 {
     stopTimer();
+    if (processor && checking) processor->inputCheck.cancel();
     for (auto& control : controls)
         if (control.dragging) control.parameter->endChangeGesture();
 }
@@ -209,6 +263,10 @@ void AmpEditor::refreshParameters()
         namVisible = showNam;
         loadNamButton.setVisible(showNam);
         namFilename.setVisible(showNam);
+        interfaceProfile.setVisible(showNam);
+        checkInput.setVisible(showNam && processor);
+        checkResult.setVisible(showNam && processor);
+        if (!showNam && checking) checkInput.onClick();
         for (const auto index : { amp::tone, amp::presence })
         {
             controls[index].slider.setVisible(!showNam);
@@ -221,6 +279,30 @@ void AmpEditor::refreshParameters()
     }
     if (processor != nullptr && showNam)
     {
+        const auto id = interfaceProfile.getSelectedId();
+        if (id && std::abs(value(amp::namInputCalDbu)-profiles[id-1].dbu) > .01f)
+            interfaceProfile.setSelectedId(0, juce::dontSendNotification);
+        if (checking)
+        {
+            const auto result = processor->inputCheck.result();
+            const float peak = std::max(result.left, result.right);
+            const auto db = juce::Decibels::gainToDecibels(peak);
+            const auto level = [](float v) {
+                return v < 0.0001f ? juce::String("--") : juce::String(juce::Decibels::gainToDecibels(v),1);
+            };
+            const auto readings = processor->getTotalNumInputChannels() == 1 ? level(result.left)
+                : "L " + level(result.left) + "  R " + level(result.right);
+            juce::String note = readings + " dBFS  " + juce::String(10.f-result.tenths*.1f,1) + " s";
+            checkResult.setColour(juce::Label::textColourId, db >= -1 ? juce::Colour(0xffffa05a) : MagicFootTheme::lime);
+            if (result.done())
+            {
+                checking = false;
+                checkInput.setButtonText("Test 10s");
+                note = readings + " dBFS  " + (peak >= 1 ? "CLIP - lower gain" :
+                    db > -1 ? "Lower gain" : db < -65 ? "No signal" : db < -36 ? "Check input" : "Headroom OK");
+            }
+            checkResult.setText(note, juce::dontSendNotification);
+        }
         const auto path = processor->getNamPath();
         const auto status = processor->getNamStatus();
         const auto filename = path.isEmpty() ? juce::String("NO CAPTURE") : juce::File(path).getFileName();
@@ -233,6 +315,18 @@ void AmpEditor::refreshParameters()
     const auto reduction = gainReductionMeter != nullptr ? gainReductionMeter->load(std::memory_order_relaxed) : 0.0f;
     shownGainReductionDb = std::max(reduction, shownGainReductionDb * 0.9f);
     if (shownGainReductionDb < 0.05f) shownGainReductionDb = 0;
+    for (auto i : {amp::gateHysteresis, amp::gateRange, amp::gateFilter, amp::ceilingDb, amp::ceilingRelease})
+    {
+        const bool enabled = value(i < amp::protection ? amp::gateMode : amp::protection) > 0.5f;
+        controls[i].slider.setEnabled(enabled);
+        controls[i].label.setAlpha(enabled ? 1.f : .5f);
+    }
+    if (processor)
+    {
+        gateDb = -juce::Decibels::gainToDecibels(processor->gateMeter(), -90.f);
+        limiterDb = std::max(limiterDb*.9f, -juce::Decibels::gainToDecibels(processor->protectionMeter(), -90.f));
+    }
+    repaint(0,748,952,92);
     repaint(meterBounds());
 }
 
@@ -246,12 +340,29 @@ void AmpEditor::paint(juce::Graphics& graphics)
         MagicFootTheme::bezel(graphics, area);
     }
     graphics.setColour(MagicFootTheme::well);
-    graphics.fillRoundedRectangle(8, 34, 284, 336, 8.0f);
-    graphics.fillRoundedRectangle(8, 406, 284, 226, 8.0f);
+    graphics.fillRoundedRectangle(8, 34, 284, namVisible ? 386.f : 336.f, 8.0f);
+    graphics.fillRoundedRectangle(8, namVisible ? 456.f : 406.f, 284, namVisible ? 176.f : 226.f, 8.0f);
     graphics.fillRoundedRectangle(320, 226, 624, 84, 8.0f);
     graphics.fillRoundedRectangle(320, 550, 624, 84, 8.0f);
     graphics.fillRoundedRectangle(8, 676, 788, 56, 8.0f);
 
+    for (int panel = 0; panel < 2; ++panel)
+    {
+        const int x = panel ? 508 : 0;
+        const int w = panel ? 444 : 500;
+        MagicFootTheme::bezel(graphics, {float(x),748.f,float(w),92.f});
+        graphics.setColour(MagicFootTheme::well);
+        graphics.fillRoundedRectangle(float(x+8),776.f,float(w-16),56.f,8.f);
+        graphics.setFont(MagicFootTheme::mono(12.f));
+        graphics.setColour(juce::Colour(0xff26282a));
+        graphics.drawText(panel ? "MASTER OUTPUT" : "GATE  /  SIDECHAIN", x+16,751,200,22,juce::Justification::left);
+        const auto db = panel ? limiterDb : gateDb;
+        graphics.setColour(lcd);
+        graphics.fillRoundedRectangle(float(x+w-210),753.f,198.f,19.f,4.f);
+        graphics.setColour(MagicFootTheme::lime);
+        graphics.fillRect(x+w-204,759,juce::roundToInt(90*juce::jlimit(0.f,1.f,db/(panel ? 24.f : 90.f))),7);
+        graphics.drawText("GR " + juce::String(db,1) + " dB",x+w-110,752,92,21,juce::Justification::right);
+    }
     // Gain-reduction meter (0-24 dB, grows leftwards from the right edge like a hardware GR bar).
     const auto meter = meterBounds().toFloat();
     graphics.setColour(lcd);
@@ -312,12 +423,15 @@ void AmpEditor::resized()
     }
     speakerSimButton.setBounds(16, y, 268, 28);
     row(amp::enabled, y + 36);
-    headings[1].setBounds(12, 374, 280, 26);
-    y = 412;
+    interfaceProfile.setBounds(16, 360, 186, 26);
+    checkInput.setBounds(206, 360, 78, 26);
+    checkResult.setBounds(16, 390, 268, 24);
+    headings[1].setBounds(12, namVisible ? 424 : 374, 280, 26);
+    y = namVisible ? 464 : 412;
     for (const auto index : { amp::gateThreshold, amp::gateAttack, amp::gateHold, amp::gateDecay })
     {
         row(index, y);
-        y += 52;
+        y += namVisible ? 42 : 52;
     }
 
     const auto bandColumns = [this](const std::array<amp::Parameter, 4>& firsts, std::size_t count, int top)
@@ -336,6 +450,16 @@ void AmpEditor::resized()
     postCurve.setBounds(320, 356, 624, 188);
     bandColumns(amp::postEqBands, 4, 554);
 
+    for (std::size_t i = amp::gateMode; i < amp::parameterCount; ++i)
+    {
+        const bool output = i >= amp::protection;
+        const int width = output ? 138 : 118;
+        const int left = (output ? 523 : 14) + width*static_cast<int>(i-(output ? amp::protection : amp::gateMode));
+        auto& c = controls[i];
+        c.label.setBounds(left,778,width-4,18);
+        c.slider.setBounds(left,797,width-4,34);
+        c.choice.setBounds(left,801,width-4,26);
+    }
     headings[4].setBounds(12, 650, 400, 24);
     controls[compControl(comp::enabled)].toggle.setBounds(16, 690, 112, 28);
     auto x = 132;

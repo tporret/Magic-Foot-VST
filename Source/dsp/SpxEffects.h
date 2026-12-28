@@ -41,17 +41,23 @@ public:
     void reset();
     void process(float* const* channels, int inputChannels, int outputChannels,
                  int numSamples, const Values& values, bool wetOnlyReverb = false);
+    // Inspect only on the render thread or while stopped.
+    bool clockRunning(bool rev, bool vintage) const
+    {
+        return (rev ? reverberation : modulation)[vintage ? 1 : 0].running;
+    }
     static double tailSeconds(const Values& values);
 
 private:
     struct Delay
     {
         std::vector<float> samples;
-        std::size_t position = 0;
+        std::size_t position = 0, valid = 0;
         void prepare(double sampleRate, double seconds);
         void reset();
         void push(float value);
         float read(float delaySamples) const;
+        float cubic(float delaySamples) const;
     };
 
     struct Biquad
@@ -68,14 +74,26 @@ private:
         bool reverb = false;
         double sampleRate = 44100;
         Tuning tuning;
-        Values current {}, target {};
+        Values current {}, target {}, calculated {};
+        bool moving = false;
+        std::array<double, 2> pitchExponent {}, pitchRatio {};
+        std::array<float, 2> pitchFilter {};
         float smoothing = 0;
         int controlCounter = 0;
         double cycle = 0;
         std::array<double, 2> pitchCycles {};
+        struct TapChange { float from = -1, to = 0, blend = 1; };
+        std::array<TapChange, 2> tapChanges {};
+        std::array<std::array<float, 12>, 2> phaseMemory {};
+        std::array<float, 2> regeneration {};
         std::array<Delay, 2> modLines;
         Delay preDelay, reflections, tankPreDelay;
+        // Classic combs and Infinity delay lines are mutually exclusive.
         std::array<Delay, 8> combs;
+        std::array<float, 8> heldTimes {}, movingTimes {};
+        float hold = 0;
+        double orbit = 0;
+        std::array<float, 2> infinityTank(float input);
         std::array<Delay, 4> allpasses;
         std::array<float, 8> combLow {}, combHigh {}, combTimes {}, lowGains {}, midGains {}, highGains {};
         std::array<float, 19> reflectionTimes {}, reflectionGains {}, reflectionFilter {}, reflectionState {};
@@ -101,7 +119,7 @@ private:
         std::int64_t hostIndex = -1, coreIndex = -1;
         std::array<float, historySize> inputHistory {}, leftHistory {}, rightHistory {};
         std::vector<float> inputKernel, outputKernel;
-        bool quantize = false;
+        bool quantize = false, running = false;
         void prepare(double hostRate, double coreRate, bool reverb, const Values& initial,
                      const Tuning& tuning, bool vintage);
         void reset();
@@ -110,8 +128,11 @@ private:
 
     std::array<ResampledCore, 2> modulation, reverberation;
     double hostSampleRate = 44100;
-    float mixSmoothing = 1, modMixValue = 0, revMixValue = 0, clockBlend = 0;
+    float mixSmoothing = 1, modMixValue = 0, revMixValue = 0, clockBlend = 0, reverbClock = 0;
+    int activePitch = 0, activeStages = 0;
+    bool activeInfinity = false;
     int activeModMode = 0, activeRevMode = 0, activeRevType = 0, activeRouting = 0;
+    std::int64_t modDrain = -1, revDrain = -1;
     bool modSleeping = true, revSleeping = true;
 };
 }

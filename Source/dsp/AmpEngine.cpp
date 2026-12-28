@@ -63,7 +63,14 @@ const std::array<ParameterInfo, parameterCount>& parameterInfo()
         { "ampPostEq4Q", "Post EQ 4 Q", 0.1f, 20, 0, 0.7f, "", 0.3f },
         { "ampCabinet", "Speaker Sim", 0, cabinetCount - 1, 1, 2 },
         { "namCaptureEnabled", "NAM Capture", 0, 1, 1, 0 },
-        { "namInputCalDbu", "NAM Input Calibration", 0, 24, 0, 12, "dBu" }
+        { "namInputCalDbu", "NAM Input Calibration", 0, 24, 0, 12, "dBu" },
+        { "ampGateMode", "Gate Mode", 0, 1, 1, 0 },
+        { "ampGateHysteresis", "Hysteresis", 0, 24, 0.5f, 6, "dB" },
+        { "ampGateRange", "Attenuation", 0, 90, 1, 60, "dB" },
+        { "ampGateFilter", "Detector HPF", 0, 500, 1, 80, "Hz" },
+        { "outputProtection", "Output Protection", 0, 1, 1, 0 },
+        { "outputCeiling", "Ceiling", -12, 0, 0.1f, -1, "dBTP" },
+        { "outputRelease", "Release", 10, 1500, 1, 100, "ms", 0.4f }
     }};
     return info;
 }
@@ -186,6 +193,7 @@ void Engine::prepare(double rate, const Values& initial, const Calibration& conf
 {
     sampleRate = std::max(1000.0, rate);
     namCapture.prepare(sampleRate);
+    dryAlignment.prepare(sampleRate);
     calibration = config;
     target = initial;
     smoothing = static_cast<float>(-std::expm1(-controlInterval / (0.02 * sampleRate)));
@@ -213,7 +221,8 @@ void Engine::reset()
     for (auto& filter : cab) filter.reset();
     for (auto* filter : { &preEmphasis, &deEmphasis, &voicingLowPass, &toneShelf, &presenceShelf })
         filter->reset();
-    dcState = envelope = holdCounter = 0;
+    dcState = envelope = holdCounter = detectorLow = 0;
+    gateOpen = false;
     gateGain = 1;
     compressor.reset();
     current = target;
@@ -229,6 +238,11 @@ void Engine::updateControls()
     trimGain = target[inputTrim] > 0.5f ? decibels(calibration.lowInputTrimDb) : 1.0f;
     gateActive = current[gateThreshold] > 0.05f;
     gateThresholdLinear = decibels(calibration.gateFloorDb + current[gateThreshold] * calibration.gateDbPerStep);
+    gateClose = gateThresholdLinear * decibels(-current[gateHysteresis]);
+    gateFloor = decibels(-current[gateRange]);
+    detectorCoefficient = target[gateFilter] <= 0 ? 0.f
+        : static_cast<float>(-std::expm1(-6.283185307179586*current[gateFilter]/sampleRate));
+    if (detectorCoefficient == 0) detectorLow = 0;
     gateAttackCoefficient = static_cast<float>(-std::expm1(-1 / (std::max(0.05f, current[gateAttack]) * 0.001 * sampleRate)));
     gateDecayCoefficient = static_cast<float>(-std::expm1(-1 / (current[gateDecay] * 0.001 * sampleRate)));
     holdSamples = current[gateHold] * 0.001f * static_cast<float>(sampleRate);
@@ -300,47 +314,70 @@ void Engine::process(float* const* channels, int inputChannels, int outputChanne
 {
     setTarget(values);
     const auto wanted = target[enabled] > 0.5f ? 1.0f : 0.0f;
+    const auto useNam = target[namEnabled] > 0.5f;
+    const int latency = useNam ? namCapture.latencySamples() : 0;
     if (active < 1.0e-5f)
     {
-        if (wanted == 0) { active = 0; return; }
+        if (wanted == 0)
+        {
+            active = 0;
+            if (latency)
+                for (int i = 0; i < numSamples; ++i)
+                {
+                    float right = inputChannels > 1 ? channels[1][i] : channels[0][i];
+                    dryAlignment.tick(channels[0][i], right, latency);
+                    if (outputChannels > 1) channels[1][i] = right;
+                }
+            return;
+        }
         reset();
     }
     compressor.setParameters(compressorValues != nullptr ? *compressorValues : comp::defaultValues());
-    const auto useNam = target[namEnabled] > 0.5f;
-    namCapture.beginBlock();
-    for (int sample = 0; sample < numSamples; ++sample)
+    if (useNam) namCapture.beginBlock();
+    // Work only up to a control boundary, so both EQ banks see the same coefficients.
+    for (int offset = 0; offset < numSamples;)
     {
-        if (++controlCounter >= controlInterval)
+        if (controlCounter == controlInterval)
         {
+            const auto previous = current;
             for (std::size_t i = 0; i < current.size(); ++i)
                 current[i] += smoothing * (target[i] - current[i]);
-            updateControls();
+            if (previous != current) updateControls();
             controlCounter = 0;
         }
-        active += activeSmoothing * (wanted - active);
-        const auto dryLeft = channels[0][sample];
-        const auto dryRight = inputChannels > 1 ? channels[1][sample] : dryLeft;
-        auto x = compressor.process((inputChannels > 1 ? 0.5f * (dryLeft + dryRight) : dryLeft) * trimGain);
-
-        envelope = std::max(std::abs(x), envelope * envelopeRelease);
-        if (gateActive)
+        const int n = std::min(controlInterval - controlCounter, numSamples - offset);
+        float signal[controlInterval];
+        for (int i = 0; i < n; ++i)
         {
-            auto open = 0.0f;
-            if (envelope >= gateThresholdLinear) { holdCounter = holdSamples; open = 1; }
-            else if (holdCounter > 0) { holdCounter -= 1; open = 1; }
-            gateGain += (open > gateGain ? gateAttackCoefficient : gateDecayCoefficient) * (open - gateGain);
-        }
-        else
-            gateGain = 1;
-        x *= gateGain;
+            const auto sample = offset + i;
+            const auto dryLeft = channels[0][sample];
+            const auto dryRight = inputChannels > 1 ? channels[1][sample] : dryLeft;
+            auto x = compressor.process((inputChannels > 1 ? 0.5f * (dryLeft + dryRight) : dryLeft) * trimGain);
 
-        for (auto& filter : preEq) x = filter.process(x);
-        float y;
-        if (useNam)
-            y = namCapture.process(x * preLevelGain, (current[gain] - 5) * 4.8f,
-                                   current[namInputCalDbu]) * masterGain;
-        else
-        {
+            const bool advanced = target[gateMode] > 0.5f;
+            // The high-pass is only in the detector. Low notes remain intact.
+            detectorLow += detectorCoefficient*(x-detectorLow);
+            const float key = advanced && detectorCoefficient > 0 ? x-detectorLow : x;
+            envelope = std::max(std::abs(key), envelope * envelopeRelease);
+            if (gateActive)
+            {
+                const float threshold = advanced && gateOpen ? gateClose : gateThresholdLinear;
+                if (envelope >= threshold) { holdCounter = holdSamples; gateOpen = true; }
+                else if (holdCounter > 0) { holdCounter -= 1; gateOpen = true; }
+                else gateOpen = false;
+                const float desired = gateOpen ? 1.f : advanced ? gateFloor : 0.f;
+                gateGain += (desired > gateGain ? gateAttackCoefficient : gateDecayCoefficient) * (desired - gateGain);
+            }
+            else
+            {
+                gateGain = 1;
+                gateOpen = false;
+            }
+            x *= gateGain;
+
+            for (auto& filter : preEq) x = filter.process(x);
+            if (useNam) { signal[i] = x * preLevelGain; continue; }
+            float y;
             x = preEmphasis.process(x * preLevelGain) * drive;
             float shaped = 0;
             for (int phase = 0; phase < oversampling; ++phase)
@@ -355,14 +392,28 @@ void Engine::process(float* const* channels, int inputChannels, int outputChanne
             dcState += dcCoefficient * (y - dcState);
             y = voicingLowPass.process(deEmphasis.process(y - dcState));
             y = presenceShelf.process(toneShelf.process(y)) * masterGain;
+            signal[i] = y;
         }
-        for (auto& filter : postEq) y = filter.process(y);
-        if (cabActive)
-            for (auto& filter : cab) y = filter.process(y);
+        if (useNam)
+            namCapture.processBlock(signal, signal, n, (current[gain] - 5) * 4.8f, current[namInputCalDbu]);
+        for (int i = 0; i < n; ++i)
+        {
+            const int sample = offset + i;
+            float dryLeft = channels[0][sample];
+            float dryRight = inputChannels > 1 ? channels[1][sample] : dryLeft;
+            dryAlignment.tick(dryLeft, dryRight, latency);
+            active += activeSmoothing * (wanted - active);
+            float y = useNam ? signal[i] * masterGain : signal[i];
+            for (auto& filter : postEq) y = filter.process(y);
+            if (cabActive)
+                for (auto& filter : cab) y = filter.process(y);
 
-        channels[0][sample] = dryLeft + active * (y - dryLeft);
-        if (outputChannels > 1)
-            channels[1][sample] = dryRight + active * (y - dryRight);
+            channels[0][sample] = dryLeft + active * (y - dryLeft);
+            if (outputChannels > 1)
+                channels[1][sample] = dryRight + active * (y - dryRight);
+        }
+        controlCounter += n;
+        offset += n;
     }
     namCapture.endBlock();
     if (wanted == 0 && active < 1.0e-5f) active = 0;

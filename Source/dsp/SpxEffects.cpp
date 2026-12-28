@@ -2,11 +2,19 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace spx
 {
 namespace
 {
+constexpr std::array<float, 8> infinitySeconds {
+    .0311f, .0377f, .0439f, .0523f, .0617f, .0731f, .0839f, .0971f
+};
+bool usesInfinity(const Values& v)
+{
+    return v[revMode] == 0 && v[revEngine] > 0.5f;
+}
 constexpr double pi = 3.14159265358979323846;
 float coefficient(double rate, float frequency)
 {
@@ -25,17 +33,18 @@ float decayGain(float seconds, float delaySeconds)
 void Effects::Delay::prepare(double rate, double seconds)
 {
     samples.assign(static_cast<std::size_t>(std::ceil(rate * seconds)) + 4, 0);
-    position = 0;
+    valid = position = 0;
 }
 
 void Effects::Delay::reset()
 {
-    std::fill(samples.begin(), samples.end(), 0.0f);
-    position = 0;
+    // Invalidate history in constant time even when waking a long reverb.
+    valid = position = 0;
 }
 
 void Effects::Delay::push(float value)
 {
+    valid = std::min(valid + 1, samples.size());
     samples[position] = value;
     if (++position == samples.size())
         position = 0;
@@ -44,13 +53,33 @@ void Effects::Delay::push(float value)
 float Effects::Delay::read(float delaySamples) const
 {
     const auto distance = std::clamp(delaySamples, 1.0f, static_cast<float>(samples.size() - 2));
+    if (distance >= static_cast<float>(valid + 1)) return 0;
     auto read = static_cast<double>(position) - distance;
     if (read < 0)
         read += static_cast<double>(samples.size());
     const auto first = static_cast<std::size_t>(read);
     const auto second = (first + 1) % samples.size();
-    return samples[first] + static_cast<float>(read - static_cast<double>(first))
-        * (samples[second] - samples[first]);
+    const auto start = distance > static_cast<float>(valid) ? 0.f : samples[first];
+    if (read == static_cast<double>(first)) return start;
+    return start + static_cast<float>(read - static_cast<double>(first))
+        * (samples[second] - start);
+}
+
+// Four-point Lagrange interpolation. Both enhanced engines reserve two
+// samples at the shortest delay so the leading tap is always causal.
+float Effects::Delay::cubic(float distance) const
+{
+    const auto base = static_cast<std::size_t>(distance);
+    const auto sample = [&](std::size_t age)
+    {
+        if (age > valid) return 0.f;
+        return samples[position >= age ? position - age : position + samples.size() - age];
+    };
+    const auto t = distance - static_cast<float>(base);
+    return sample(base-1) * (-t*(t-1)*(t-2)/6)
+         + sample(base)   * ((t+1)*(t-1)*(t-2)/2)
+         - sample(base+1) * ((t+1)*t*(t-2)/2)
+         + sample(base+2) * ((t+1)*t*(t-1)/6);
 }
 
 void Effects::Biquad::set(double rate, float frequency, float gainDb, float q, int kind)
@@ -104,7 +133,7 @@ void Effects::Core::prepare(double rate, bool isReverb, const Values& initial, c
         preDelay.prepare(rate, 0.51);
         reflections.prepare(rate, 2.1);
         tankPreDelay.prepare(rate, 0.11);
-        for (auto& line : combs) line.prepare(rate, 0.15);
+        for (auto& line : combs) line.prepare(rate, 0.21);
         for (auto& line : allpasses) line.prepare(rate, 0.02);
     }
     else
@@ -119,11 +148,15 @@ void Effects::Core::reset()
     for (auto& line : combs) line.reset();
     for (auto& line : allpasses) line.reset();
     for (auto& channel : eq) for (auto& filter : channel) filter.reset();
+    hold = 0; orbit = 0; heldTimes = {}; movingTimes = {};
     combLow = {}; combHigh = {}; highPassState = {}; lowPassState = {};
     dynamicState = {}; pitchInputState = {};
     reflectionState = {};
     cycle = 0; pitchCycles = {};
+    phaseMemory = {}; regeneration = {}; tapChanges = {};
     envelope = gate = gateHoldSamples = erFeedbackState = 0;
+    moving = false;
+    pitchExponent.fill(999);
     current = target;
     modHighPassMix = target[symHighPass] > 0 ? 1.0f : 0.0f;
     controlCounter = 0;
@@ -132,6 +165,7 @@ void Effects::Core::reset()
 
 void Effects::Core::updateControls()
 {
+    calculated = current;
     if (!reverb)
     {
         for (auto& channel : eq)
@@ -161,7 +195,9 @@ void Effects::Core::updateControls()
     const auto seconds = physicalValue(revTime, current[revTime]);
     for (std::size_t i = 0; i < combs.size(); ++i)
     {
-        const auto time = tuning.combMs[i] * shape * 0.001f;
+        const auto time = usesInfinity(target)
+            ? infinitySeconds[i] * current[infinitySize] * 0.01f * std::clamp(shape, 0.5f, 1.f)
+            : tuning.combMs[i] * shape * 0.001f;
         combTimes[i] = time * static_cast<float>(sampleRate);
         lowGains[i] = decayGain(seconds * current[revLowRatio], time);
         midGains[i] = decayGain(seconds, time);
@@ -234,26 +270,92 @@ std::array<float, 2> Effects::Core::modulate(float input)
         result = { left * (1 - tuning.crossfeed) + right * tuning.crossfeed,
                    right * (1 - tuning.crossfeed) + left * tuning.crossfeed };
     }
+    else if (mode == 1 && target[phaseStages] >= 1)
+    {
+        constexpr int stages[] { 0, 4, 6, 8, 12 };
+        const auto count = stages[static_cast<int>(target[phaseStages])];
+        const auto modern = current[phaseVoice];
+        for (std::size_t ch = 0; ch < 2; ++ch)
+        {
+            const auto sweep = wave(cycle + (ch ? current[phaseOffset] / 360.0 : 0.0));
+            const double hz = (620 + 380 * modern) * std::exp2(depth * sweep * (2 + modern));
+            const double k = std::tan(pi * hz / sampleRate);
+            const float a = static_cast<float>((k - 1) / (k + 1));
+            // Normalized lattice conserves energy as the coefficient moves.
+            const float b = std::sqrt(std::max(0.f, 1 - a*a));
+            float x = input + current[modFeedback] * 0.01f * regeneration[ch];
+            for (int i = 0; i < count; ++i)
+            {
+                auto& z = phaseMemory[ch][static_cast<std::size_t>(i)];
+                const float y = a*x + b*z;
+                z = b*x - a*z;
+                x = y;
+            }
+            regeneration[ch] = std::tanh(x);
+            result[ch] = x;
+        }
+    }
     else if (mode == 3)
     {
+        const int engine = static_cast<int>(target[pitchEngine]);
+        std::array<float, 2> returns {};
         const std::array<Parameter, 2> pitches { pitch1, pitch2 }, fines { fine1, fine2 };
         const std::array<Parameter, 2> delays { pitchDelay1, pitchDelay2 };
         const std::array<Parameter, 2> feedbacks { pitchFeedback1, pitchFeedback2 };
         const std::array<Parameter, 2> levels { pitchLevel1, pitchLevel2 }, pans { pitchPan1, pitchPan2 };
         for (std::size_t voice = 0; voice < 2; ++voice)
         {
-            const auto ratio = std::pow(2.0, current[pitches[voice]] / 12.0 + current[fines[voice]] / 1200.0);
-            const auto window = (tuning.pitchWindowSeconds
+            const auto exponent = current[pitches[voice]] / 12.0 + current[fines[voice]] / 1200.0;
+            if (exponent != pitchExponent[voice])
+            {
+                pitchExponent[voice] = exponent;
+                pitchRatio[voice] = std::pow(2.0, exponent);
+                pitchFilter[voice] = coefficient(sampleRate, static_cast<float>(
+                    sampleRate * 0.42 / std::max(1.0, pitchRatio[voice])));
+            }
+            const auto ratio = pitchRatio[voice];
+            const auto window = engine == 2 ? 0.05 * sampleRate : (tuning.pitchWindowSeconds
                 + current[pitchMode] * tuning.pitchModeStepSeconds) * sampleRate;
             auto& phase = pitchCycles[voice];
             const auto other = phase < 0.5 ? phase + 0.5 : phase - 0.5;
             const auto weight = static_cast<float>(0.5 - 0.5 * std::cos(2 * pi * phase));
             const auto pre = current[delays[voice]] * 0.001 * sampleRate + 2;
-            const auto shifted = modLines[voice].read(static_cast<float>(pre + phase * window)) * weight
-                + modLines[voice].read(static_cast<float>(pre + other * window)) * (1 - weight);
-            const auto antiAlias = coefficient(sampleRate, static_cast<float>(sampleRate * 0.42 / std::max(1.0, ratio)));
+            auto& line = modLines[voice];
+            float shifted;
+            if (engine == 0)
+                shifted = line.read(static_cast<float>(pre + phase * window)) * weight
+                    + line.read(static_cast<float>(pre + other * window)) * (1 - weight);
+            else
+            {
+                // Crossfade stationary base delays instead of sweeping the pitch
+                // whenever delay automation moves. Coalesce edits during a fade.
+                auto& tap = tapChanges[voice];
+                const float requested = static_cast<float>(target[delays[voice]] * 0.001 * sampleRate + 2);
+                if (tap.from < 0) tap.from = requested;
+                if (tap.blend >= 1 && requested != tap.from)
+                {
+                    tap.to = requested;
+                    tap.blend = 0;
+                }
+                const auto readPair = [&](float base)
+                {
+                    const float amount = static_cast<float>(std::min(1.0, std::abs(1 - ratio)*3000));
+                    if (amount == 0) return line.cubic(base);
+                    const auto y = line.cubic(base + static_cast<float>(phase*window))*weight
+                                 + line.cubic(base + static_cast<float>(other*window))*(1-weight);
+                    return amount == 1 ? y : y*amount + line.cubic(base)*(1-amount);
+                };
+                shifted = readPair(tap.from);
+                if (tap.blend < 1)
+                {
+                    shifted += tap.blend * (readPair(tap.to) - shifted);
+                    tap.blend += static_cast<float>(50 / sampleRate);
+                    if (tap.blend >= 1) tap.from = tap.to;
+                }
+            }
+            returns[voice] = shifted;
+            const auto antiAlias = pitchFilter[voice];
             pitchInputState[voice] += antiAlias * (input - pitchInputState[voice]);
-            modLines[voice].push(pitchInputState[voice] + shifted * current[feedbacks[voice]] * 0.01f);
             phase += (1 - ratio) / window;
             phase -= std::floor(phase);
             // Same unity-centre balance law as the delay taps: 100% level matches dry at any pan.
@@ -261,6 +363,19 @@ std::array<float, 2> Effects::Core::modulate(float input)
             const auto level = shifted * current[levels[voice]] * 0.01f;
             result[0] += level * std::min(1.0f, 1.0f - pan);
             result[1] += level * std::min(1.0f, 1.0f + pan);
+        }
+        const float cross = engine == 2 ? current[microCross]*0.01f : 0.f;
+        for (std::size_t i = 0; i < 2; ++i)
+        {
+            const float y = returns[i] + cross*(returns[1-i] - returns[i]);
+            const float feedback = current[feedbacks[i]] * 0.01f;
+            modLines[i].push(pitchInputState[i] + (engine ? std::tanh(y)*feedback
+                                                           : returns[i]*current[feedbacks[i]]*0.01f));
+        }
+        if (engine == 2)
+        {
+            const float mid = (result[0] + result[1])*0.5f;
+            for (auto& channel : result) channel = mid + (channel-mid)*current[microWidth]*0.01f;
         }
     }
     else
@@ -298,9 +413,72 @@ std::array<float, 2> Effects::Core::modulate(float input)
     return result;
 }
 
+std::array<float, 2> Effects::Core::infinityTank(float input)
+{
+    const float rate = static_cast<float>(sampleRate);
+    const bool freeze = target[infinityFreeze] > 0.5f;
+    const float step = 1.f / (0.02f * rate);
+    const float diffusion = current[revDiffusion] * 0.07f;
+    // Scatter the input before the orthogonal loop, so Freeze can exclude
+    // new excitation without disturbing the energy already circulating.
+    float excitation = (1-hold)*input;
+    for (std::size_t i = 0; i < allpasses.size(); ++i)
+    {
+        const float delayed = allpasses[i].read(std::round(tuning.allpassMs[i]*rate*0.001f));
+        const float y = delayed - diffusion*excitation;
+        allpasses[i].push(excitation + diffusion*y);
+        excitation = y;
+    }
+    std::array<float,8> taps {};
+    std::array<float,2> wet {};
+    float sum = 0;
+    for (std::size_t i = 0; i < taps.size(); ++i)
+    {
+        // Stop moving before fading to integer taps. No interpolation loss
+        // or damping remains once the 20 ms hold ramp reaches unity.
+        if (!freeze || hold == 0)
+        {
+            const float offset = current[infinityDepth]*0.00002f*rate
+                * static_cast<float>(std::sin(orbit + 2.4*static_cast<double>(i)));
+            const float desired = combTimes[i] + offset;
+            auto& age = movingTimes[i];
+            if (age == 0) age = desired;
+            else age += std::clamp(desired-age, -0.25f, 0.25f);
+            if (hold == 0) heldTimes[i] = std::round(age);
+        }
+        const float fixed = hold > 0 ? combs[i].read(heldTimes[i]) : 0.f;
+        const float v = hold == 1 ? fixed : hold*fixed + (1-hold)*combs[i].read(movingTimes[i]);
+        taps[i] = v;
+        wet[i%2] += (i&2 ? -0.5f : 0.5f)*v;
+        sum += v;
+    }
+    for (std::size_t i = 0; i < taps.size(); ++i)
+    {
+        // Cyclic permutation and an eight-way Householder reflection.
+        const float y = taps[(i+1)%8] - 0.25f*sum;
+        combLow[i] += lowCoefficient*(y-combLow[i]);
+        combHigh[i] += highCoefficient*(y-combHigh[i]);
+        const float damped = lowGains[i]*combLow[i] + midGains[i]*(combHigh[i]-combLow[i])
+                           + highGains[i]*(y-combHigh[i]);
+        const float feed = (i&4 ? -0.22f : 0.22f)*excitation;
+        const float next = hold*y + (1-hold)*(damped+feed);
+        combs[i].push(std::abs(next)<1.e-25f ? 0.f : next);
+    }
+    if (!freeze)
+    {
+        orbit += 2*pi*current[infinityRate]/sampleRate;
+        if (orbit >= 2*pi) orbit -= 2*pi;
+    }
+    hold = std::clamp(hold + (freeze ? step : -step), 0.f, 1.f);
+    for (auto& x : wet) x = std::tanh(x);
+    return wet;
+}
+
 std::array<float, 2> Effects::Core::reverberate(float input)
 {
     const auto samplesPerMs = static_cast<float>(sampleRate * 0.001);
+    const bool infinity = usesInfinity(target);
+    if (infinity) input *= 1-hold;
     const auto predelay = current[revPreDelay] * samplesPerMs;
     const auto feed = predelay < 1 ? input : preDelay.read(predelay);
     preDelay.push(input);
@@ -330,29 +508,35 @@ std::array<float, 2> Effects::Core::reverberate(float input)
         const auto tankInput = (erDelay < 1 ? erMono : tankPreDelay.read(erDelay)) * erNormalization;
         tankPreDelay.push(erMono);
         std::array<float, 2> late {};
-        for (std::size_t i = 0; i < combs.size(); ++i)
+        if (infinity)
+            late = infinityTank(tankInput);
+        else
         {
-            const auto y = combs[i].read(combTimes[i]);
-            combLow[i] += lowCoefficient * (y - combLow[i]);
-            combHigh[i] += highCoefficient * (y - combHigh[i]);
-            const auto feedback = lowGains[i] * combLow[i]
-                + midGains[i] * (combHigh[i] - combLow[i])
-                + highGains[i] * (y - combHigh[i]);
-            combs[i].push(tankInput * 0.25f + feedback);
-            late[i / 4] += y * 0.25f;
-        }
-        const auto diffusion = current[revDiffusion] * 0.07f;
-        for (std::size_t i = 0; i < allpasses.size(); ++i)
-        {
-            auto& value = late[i / 2];
-            const auto delayed = allpasses[i].read(tuning.allpassMs[i] * samplesPerMs);
-            const auto output = delayed - diffusion * value;
-            allpasses[i].push(value + diffusion * output);
-            value = output;
+            for (std::size_t i = 0; i < combs.size(); ++i)
+            {
+                const auto y = combs[i].read(combTimes[i]);
+                combLow[i] += lowCoefficient * (y - combLow[i]);
+                combHigh[i] += highCoefficient * (y - combHigh[i]);
+                const auto feedback = lowGains[i] * combLow[i]
+                    + midGains[i] * (combHigh[i] - combLow[i])
+                    + highGains[i] * (y - combHigh[i]);
+                combs[i].push(tankInput * 0.25f + feedback);
+                late[i / 4] += y * 0.25f;
+            }
+            const auto diffusion = current[revDiffusion] * 0.07f;
+            for (std::size_t i = 0; i < allpasses.size(); ++i)
+            {
+                auto& value = late[i / 2];
+                const auto delayed = allpasses[i].read(tuning.allpassMs[i] * samplesPerMs);
+                const auto output = delayed - diffusion * value;
+                allpasses[i].push(value + diffusion * output);
+                value = output;
+            }
         }
         // Equal-power ER/late balance: the two paths are largely decorrelated.
         const auto balance = current[revErBalance] * 0.01f;
-        const auto earlyAmount = std::sqrt(1 - balance), lateAmount = std::sqrt(balance) * tuning.lateMakeup;
+        const auto earlyAmount = std::sqrt(1 - balance) * (1-hold);
+        const auto lateAmount = std::sqrt(balance) * (infinity ? 1.f : tuning.lateMakeup);
         for (std::size_t ch = 0; ch < 2; ++ch)
             result[ch] = result[ch] * earlyAmount + late[ch] * lateAmount;
     }
@@ -371,7 +555,7 @@ std::array<float, 2> Effects::Core::reverberate(float input)
         gate = 1;
     for (std::size_t ch = 0; ch < 2; ++ch)
     {
-        auto value = result[ch] * gate;
+        auto value = result[ch] * (gate + hold*(1-gate));
         highPassState[ch] += highPassCoefficient * (value - highPassState[ch]);
         value -= highPassCoefficient == 0 ? 0 : highPassState[ch];
         lowPassState[ch] += lowPassCoefficient * (value - lowPassState[ch]);
@@ -384,11 +568,17 @@ std::array<float, 2> Effects::Core::reverberate(float input)
 
 std::array<float, 2> Effects::Core::process(float input)
 {
-    for (std::size_t i = 0; i < current.size(); ++i)
-        current[i] += smoothing * (target[i] - current[i]);
+    if (moving)
+        for (std::size_t i = 0; i < current.size(); ++i)
+        {
+            const auto next = current[i] + smoothing * (target[i] - current[i]);
+            current[i] = next == current[i] ? target[i] : next;
+        }
     if (++controlCounter == 32)
     {
-        updateControls();
+        moving = current != target;
+        if (current != calculated || (reverb && current[dynamicDepth] > 0))
+            updateControls();
         controlCounter = 0;
     }
     return reverb ? reverberate(input) : modulate(input);
@@ -408,6 +598,7 @@ void Effects::ResampledCore::prepare(double hostRate, double coreRate, bool reve
 
 void Effects::ResampledCore::reset()
 {
+    running = false;
     core.reset();
     inputHistory = {}; leftHistory = {}; rightHistory = {};
     hostIndex = coreIndex = -1;
@@ -416,6 +607,7 @@ void Effects::ResampledCore::reset()
 
 std::array<float, 2> Effects::ResampledCore::process(float input)
 {
+    if (!running) { reset(); running = true; }
     ++hostIndex;
     inputHistory[static_cast<std::size_t>(hostIndex) % historySize] = input;
     while (nextCoreTime <= static_cast<double>(hostIndex))
@@ -448,11 +640,15 @@ void Effects::prepare(double rate, const Values& initial, const Tuning& tuning)
         : parallel ? initial[parallelMix] * (100 - initial[parallelBalance]) * 0.0001f : initial[modMix] * 0.01f;
     revMixValue = initial[revEnabled] < 0.5f ? 0
         : parallel ? initial[parallelMix] * initial[parallelBalance] * 0.0001f : initial[revMix] * 0.01f;
-    clockBlend = initial[vintageClock];
+    clockBlend = reverbClock = initial[vintageClock];
+    activePitch = static_cast<int>(initial[pitchEngine]);
+    activeStages = static_cast<int>(initial[phaseStages]);
     activeModMode = static_cast<int>(initial[modMode]);
+    activeInfinity = usesInfinity(initial);
     activeRevMode = static_cast<int>(initial[revMode]);
     activeRevType = static_cast<int>(initial[revType]);
     activeRouting = static_cast<int>(initial[routing]);
+    modDrain = revDrain = -1;
     modSleeping = initial[modEnabled] < 0.5f;
     revSleeping = initial[revEnabled] < 0.5f;
 }
@@ -473,8 +669,11 @@ void Effects::process(float* const* channels, int inputChannels, int outputChann
         safe[i] = std::clamp(std::isfinite(safe[i]) ? safe[i] : info.initial, info.minimum, info.maximum);
     }
     auto routingChanging = activeRouting != static_cast<int>(safe[routing]);
-    auto modChanging = activeModMode != static_cast<int>(safe[modMode]) || routingChanging;
-    auto revChanging = activeRevMode != static_cast<int>(safe[revMode])
+    const bool engineChanging = (safe[modMode] == 3 && activePitch != static_cast<int>(safe[pitchEngine]))
+        || (safe[modMode] == 1 && activeStages != static_cast<int>(safe[phaseStages]));
+    auto modChanging = engineChanging || activeModMode != static_cast<int>(safe[modMode]) || routingChanging;
+    const bool switchTank = activeInfinity != usesInfinity(safe);
+    auto revChanging = switchTank || activeRevMode != static_cast<int>(safe[revMode])
         || activeRevType != static_cast<int>(safe[revType]) || routingChanging;
     // Routing 3 (Reverb + Symphonic): levels come from the shared mix/balance pair
     // (balance = reverb share, PROVISIONAL), so per-effect mixes are ignored.
@@ -483,15 +682,52 @@ void Effects::process(float* const* channels, int inputChannels, int outputChann
     const auto revLevel = parallel ? safe[parallelMix] * safe[parallelBalance] * 0.0001f : safe[revMix] * 0.01f;
     const auto modTarget = safe[modEnabled] > 0.5f && !modChanging ? modLevel : 0;
     const auto revTarget = safe[revEnabled] > 0.5f && !revChanging ? revLevel : 0;
-    if (safe[modEnabled] > 0.5f) modSleeping = false;
-    if (safe[revEnabled] > 0.5f) revSleeping = false;
-    for (auto& engine : modulation) engine.core.target = safe;
-    for (auto& engine : reverberation) engine.core.target = safe;
+    const auto schedule = [&](auto& engines, bool rev, bool& sleeping, auto& drain, float& mix)
+    {
+        if (safe[rev ? revEnabled : modEnabled] > 0.5f)
+        {
+            sleeping = false;
+            drain = -1;
+        }
+        else if (!sleeping && mix < 0.00001f)
+        {
+            mix = 0;
+            if (drain < 0)
+            {
+                auto tail = safe;
+                tail[modEnabled] = rev ? 0.f : 1.f;
+                tail[revEnabled] = rev ? 1.f : 0.f;
+                tail[infinityFreeze] = 0;
+                drain = static_cast<std::int64_t>(std::ceil(hostSampleRate * tailSeconds(tail)));
+            }
+            if (drain == 0)
+            {
+                sleeping = true;
+                for (auto& engine : engines) engine.running = false;
+            }
+            else drain = std::max<std::int64_t>(0, drain - numSamples);
+        }
+        for (auto& engine : engines)
+        {
+            engine.core.target = safe;
+            engine.core.moving = engine.core.current != safe;
+        }
+    };
+    schedule(modulation, false, modSleeping, modDrain, modMixValue);
+    schedule(reverberation, true, revSleeping, revDrain, revMixValue);
+    const float clockTarget = safe[vintageClock] >= 0.5f ? 1.f : 0.f;
     for (int sample = 0; sample < numSamples; ++sample)
     {
         modMixValue += mixSmoothing * (modTarget - modMixValue);
         revMixValue += mixSmoothing * (revTarget - revMixValue);
-        clockBlend += mixSmoothing * (safe[vintageClock] - clockBlend);
+        clockBlend += mixSmoothing * (clockTarget - clockBlend);
+        if (std::abs(clockBlend - clockTarget) < 0.0001f) clockBlend = clockTarget;
+        // A cold clock has no frozen chord. Resume its crossfade on release.
+        if (!activeInfinity || safe[infinityFreeze] < 0.5f || revDrain >= 0 || revSleeping)
+        {
+            reverbClock += mixSmoothing * (clockTarget - reverbClock);
+            if (std::abs(reverbClock - clockTarget) < 0.0001f) reverbClock = clockTarget;
+        }
         if (routingChanging && modMixValue < 0.00001f && revMixValue < 0.00001f)
         {
             activeRouting = static_cast<int>(safe[routing]);
@@ -499,11 +735,18 @@ void Effects::process(float* const* channels, int inputChannels, int outputChann
         }
         if (modChanging && modMixValue < 0.00001f)
         {
+            if (engineChanging || activeModMode != static_cast<int>(safe[modMode]))
+                for (auto& engine : modulation) engine.running = false;
+            activePitch = static_cast<int>(safe[pitchEngine]);
+            activeStages = static_cast<int>(safe[phaseStages]);
             activeModMode = static_cast<int>(safe[modMode]);
             modChanging = false;
         }
         if (revChanging && revMixValue < 0.00001f)
         {
+            if (switchTank)
+                for (auto& engine : reverberation) engine.running = false;
+            activeInfinity = usesInfinity(safe);
             activeRevMode = static_cast<int>(safe[revMode]);
             activeRevType = static_cast<int>(safe[revType]);
             revChanging = false;
@@ -514,15 +757,23 @@ void Effects::process(float* const* channels, int inputChannels, int outputChann
         {
             for (auto& engine : engines)
             {
+                engine.core.target[pitchEngine] = static_cast<float>(activePitch);
+                engine.core.target[phaseStages] = static_cast<float>(activeStages);
                 engine.core.target[modMode] = static_cast<float>(activeModMode);
+                engine.core.target[revEngine] = activeInfinity ? 1.f : 0.f;
+                if (revDrain >= 0) engine.core.target[infinityFreeze] = 0;
                 engine.core.target[revMode] = static_cast<float>(activeRevMode);
                 engine.core.target[revType] = static_cast<float>(activeRevType);
             }
-            const auto input = 0.5f * (left + right);
+            const bool draining = (&engines == &modulation ? modDrain : revDrain) >= 0;
+            const auto input = draining ? 0.f : 0.5f * (left + right);
+            const float blend = &engines == &reverberation ? reverbClock : clockBlend;
+            if (blend == 0) { engines[1].running = false; return engines[0].process(input); }
+            if (blend == 1) { engines[0].running = false; return engines[1].process(input); }
             const auto modern = engines[0].process(input);
             const auto vintage = engines[1].process(input);
-            return { modern[0] + clockBlend * (vintage[0] - modern[0]),
-                     modern[1] + clockBlend * (vintage[1] - modern[1]) };
+            return { modern[0] + blend * (vintage[0] - modern[0]),
+                     modern[1] + blend * (vintage[1] - modern[1]) };
         };
         const auto apply = [&](std::array<ResampledCore, 2>& engines, float amount, bool sleeping)
         {
@@ -582,10 +833,18 @@ void Effects::process(float* const* channels, int inputChannels, int outputChann
 
 double Effects::tailSeconds(const Values& values)
 {
+    if (values[revEnabled] > 0.5f && usesInfinity(values) && values[infinityFreeze] > 0.5f)
+        return std::numeric_limits<double>::infinity();
     const auto maxPitchDelay = std::max(values[pitchDelay1], values[pitchDelay2]) * 0.001;
     const auto feedback = std::max(std::abs(values[pitchFeedback1]), std::abs(values[pitchFeedback2])) * 0.01;
     const auto repeats = feedback > 0 ? std::ceil(std::log(0.00001) / std::log(std::min(0.99, feedback))) : 1;
-    const auto modTail = values[modMode] == 3 ? (maxPitchDelay + 0.15) * repeats : 1.5;
+    auto modTail = values[modMode] == 3 ? (maxPitchDelay + 0.15) * repeats : 1.5;
+    if ((values[modMode] == 1 || values[modMode] == 5) && std::abs(values[modFeedback]) > 0)
+    {
+        const double gain = std::min(0.99, std::abs(values[modFeedback]) * 0.01);
+        const double delay = values[modMode] == 1 ? 3.0 : values[modDelay];
+        modTail = std::max(modTail, (delay + 20) * 0.001 * std::ceil(std::log(1.e-5) / std::log(gain)));
+    }
     const auto seconds = physicalValue(revTime, values[revTime]);
     const auto erRepeats = std::abs(values[revFeedback]) > 0
         ? std::ceil(std::log(0.00001) / std::log(std::min(0.99, std::abs(values[revFeedback]) * 0.01))) : 1;

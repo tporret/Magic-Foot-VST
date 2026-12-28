@@ -88,6 +88,47 @@ double tonePower(const Audio& audio, double rate, double frequency, std::size_t 
     return real * real + imaginary * imaginary;
 }
 
+bool testClockSleep()
+{
+    auto v = spx::defaultValues();
+    v[spx::modEnabled] = 1;
+    v[spx::modMode] = 0;
+    v[spx::revEnabled] = v[spx::vintageClock] = 0;
+    spx::Effects fx;
+    fx.prepare(48000, v);
+    float l[128]{}, r[128]{};
+    float* channels[] {l,r};
+    auto render = [&](int blocks, float input)
+    {
+        while (blocks-- > 0)
+        {
+            std::fill_n(l,128,input);
+            std::fill_n(r,128,input);
+            fx.process(channels,2,2,128,v);
+        }
+    };
+    render(1,0.1f);
+    if (!fx.clockRunning(false,false) || fx.clockRunning(false,true)) return false;
+    v[spx::vintageClock] = 1;
+    render(1,0.1f);
+    if (!fx.clockRunning(false,false) || !fx.clockRunning(false,true)) return false;
+    render(100,0.1f);
+    if (fx.clockRunning(false,false) || !fx.clockRunning(false,true)) return false;
+    v[spx::modEnabled] = 0;
+    render(80,0.1f);
+    if (!fx.clockRunning(false,true)) return false;
+    render(650,0.1f);
+    if (fx.clockRunning(false,true)) return false;
+    v[spx::modEnabled] = 1;
+    for (int i=0;i<100;++i)
+    {
+        render(1,0);
+        for (int j=0;j<128;++j)
+            if (l[j] != 0 || r[j] != 0) return false;
+    }
+    return fx.clockRunning(false,true);
+}
+
 bool testBypass()
 {
     const auto source = signal(48000, 0.1, 773);
@@ -207,6 +248,138 @@ bool testPitch()
     const auto original = tonePower(audio, 44100, 440, 8820);
     std::cout << "Pitch: 880/440 power=" << shifted / std::max(1.0e-12, original) << '\n';
     return shifted > 100 * original && shifted > 10;
+}
+
+bool testEnhancedModulation()
+{
+    for (double rate : {44100., 48000., 96000.})
+    {
+        auto v = spx::defaultValues();
+        v[spx::modEnabled] = 1;
+        v[spx::modMix] = 100;
+        v[spx::modMode] = 3;
+        v[spx::pitchEngine] = 1;
+        v[spx::pitch1] = 12;
+        v[spx::fine1] = 0;
+        v[spx::pitchLevel2] = 0;
+        auto source = signal(rate, 0.6, 440);
+        const auto hq = render(source, rate, v, 127);
+        const auto start = static_cast<std::size_t>(rate*0.2);
+        const auto up = tonePower(hq,rate,880,start);
+        if (!(up > 10 && up > 100*tonePower(hq,rate,440,start))) return false;
+
+        v[spx::pitchEngine] = 2;
+        v[spx::pitch1] = 0;
+        v[spx::fine1] = -8;
+        v[spx::pitchLevel2] = 100;
+        const auto difference = [](const Audio& a)
+        {
+            double power = 0;
+            for (std::size_t i=0; i<a[0].size(); ++i)
+            {
+                const double d = a[0][i]-a[1][i];
+                power += d*d;
+            }
+            return power;
+        };
+        if (!(difference(render(source,rate,v)) > 1)) return false;
+        v[spx::microWidth] = 0;
+        if (difference(render(source,rate,v)) != 0) return false;
+        v[spx::microCross] = 100;
+        v[spx::pitchFeedback1] = 99;
+        v[spx::pitchFeedback2] = -99;
+        spx::Effects fx;
+        fx.prepare(rate,v);
+        allocationCount = 0;
+        trackAllocations = true;
+        process(fx,source,v);
+        v[spx::pitchDelay1] = 1000;
+        process(fx,source,v);
+        v[spx::pitchEngine] = 1;
+        process(fx,source,v);
+        trackAllocations = false;
+        if (allocationCount || !std::isfinite(energy(source,0,source[0].size()))) return false;
+
+        v[spx::modMode] = 1;
+        v[spx::modDepth] = 80;
+        source = signal(rate, 0.3, 523);
+        for (int i=1; i<=4; ++i)
+        {
+            v[spx::phaseStages] = static_cast<float>(i);
+            v[spx::phaseVoice] = static_cast<float>(i%2);
+            v[spx::modFeedback] = i%2 ? -95.f : 95.f;
+            v[spx::phaseOffset] = 0;
+            if (difference(render(source,rate,v)) != 0) return false;
+            v[spx::phaseOffset] = 120;
+            fx.prepare(rate,v);
+            auto a = source;
+            trackAllocations = true;
+            process(fx,a,v,63);
+            trackAllocations = false;
+            if (allocationCount || !(difference(a) > 1) || a != render(source,rate,v,256)) return false;
+        }
+    }
+    return true;
+}
+
+bool testInfinity()
+{
+    for (double rate : {44100., 48000., 96000.})
+    {
+        auto v = spx::defaultValues();
+        v[spx::revEnabled] = v[spx::revEngine] = 1;
+        v[spx::revMix] = v[spx::revErBalance] = 100;
+        v[spx::revTime] = 37;
+        v[spx::vintageClock] = rate == 48000 ? 1.f : 0.f;
+        const auto n = static_cast<std::size_t>(rate);
+        auto burst = signal(rate, .6, 330);
+        auto silence = signal(rate,1);
+        silence[0][0] = silence[1][0] = 0;
+        auto early = silence, late = silence, release = silence, reset = silence;
+        auto solo = signal(rate,1,880);
+        spx::Effects fx;
+        fx.prepare(rate,v);
+        allocationCount = 0;
+        trackAllocations = true;
+        process(fx,burst,v,63);
+        v[spx::infinityFreeze] = 1;
+        process(fx,early,v,127);
+        v[spx::vintageClock] = 1-v[spx::vintageClock];
+        v[spx::infinitySize] = 200;
+        process(fx,solo,v);
+        process(fx,late,v);
+        trackAllocations = false;
+        const double first = energy(early,n/4,n), last = energy(late,n/4,n);
+        std::cout << "Infinity " << rate << " Hz held energy " << first << " -> " << last << '\n';
+        if (allocationCount || !std::isinf(spx::Effects::tailSeconds(v))
+            || !(first > .001 && last > first*.5 && last < first*2)) return false;
+        // Once settled, input must be excluded even at full wet.
+        if (tonePower(solo,rate,880,n/4) > .001 * n * energy(solo,n/4,n)) return false;
+        double stereo = 0;
+        for (std::size_t i=0;i<n;++i)
+        {
+            const auto d = late[0][i]-late[1][i];
+            stereo += d*d;
+            if (!(std::abs(late[0][i]) < 1.05f && std::abs(late[1][i]) < 1.05f)) return false;
+        }
+        if (!(stereo > .001)) return false;
+        v[spx::infinityFreeze] = 0;
+        v[spx::revTime] = 0;
+        process(fx,release,v);
+        if (!std::isfinite(spx::Effects::tailSeconds(v))
+            || !(energy(release,n/2,n) < last*.01)) return false;
+        process(fx,burst,v);
+        fx.reset();
+        process(fx,reset,v);
+        if (energy(reset,0,n) != 0) return false;
+        // The host may see infinity, but the internal bypass drain must end.
+        v[spx::infinityFreeze] = 1;
+        v[spx::revEnabled] = 0;
+        if (!std::isfinite(spx::Effects::tailSeconds(v))) return false;
+        for (int k=0; k<2; ++k) process(fx,reset,v);
+        if (fx.clockRunning(true,false) || fx.clockRunning(true,true)) return false;
+    }
+    return true;
 }
 
 bool testReverbDecayAndGate()
@@ -908,12 +1081,15 @@ int main()
         { "wet levels", testWetLevels },
         { "combined patch mapping", testCombinedMapping },
         { "wet-only reverb transition", testWetOnlyReverbTransition },
+        { "clock handoff and tail sleep", testClockSleep },
         { "bypass and mono routing", testBypass },
         { "reset and block-size invariance", testResetAndBlocks },
         { "clock bandwidth", testClockBandwidth },
         { "chorus delay timing", testChorusDelay },
         { "modulation high-pass to Thru", testModHighPassThru },
         { "pitch ratio", testPitch },
+        { "enhanced pitch and phasing", testEnhancedModulation },
+        { "Infinity stereo freeze, release and reset", testInfinity },
         { "reverb decay and gated support", testReverbDecayAndGate },
         { "modes and automation", testModesAndAutomation },
         { "frequency-dependent damping and EQ", testDampingAndEq },

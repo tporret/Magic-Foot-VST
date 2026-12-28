@@ -44,25 +44,14 @@ MagicFootAudioProcessor::MagicFootAudioProcessor()
     for (std::size_t i = 0; i < compParameters.size(); ++i)
         compParameters[i] = parameters.getRawParameterValue(comp::parameterInfo()[i].id);
     modModeParameterIndex = parameters.getParameter(spx::parameterInfo()[spx::modMode].id)->getParameterIndex();
-    delayEnabledParameter = parameters.getRawParameterValue(delayEnabledParameterID);
     trimDb = parameters.getRawParameterValue(trimID);
-    outputDb = parameters.getRawParameterValue(outputID);
-    rackBypassParameter = parameters.getRawParameterValue(rackBypassParameterID);
     routingParameter = parameters.getRawParameterValue(routingParameterID);
     lowCutParameter = parameters.getRawParameterValue(lowCutParameterID);
     highCutParameter = parameters.getRawParameterValue(highCutParameterID);
-    mixParameter = parameters.getRawParameterValue("mix");
-    feedbackParameter = parameters.getRawParameterValue("feedback");
     ampMultiChainParameter = parameters.getRawParameterValue(ampMultiChainParameterID);
     highRatioParameter = parameters.getRawParameterValue(highRatioParameterID);
 
-    midiContinuousParameters = { parameters.getParameter("mix"), parameters.getParameter("feedback"),
-                                 parameters.getParameter(spx::parameterInfo()[spx::revMix].id) };
-    midiSwitchParameters = { parameters.getParameter(amp::parameterInfo()[amp::enabled].id),
-                             parameters.getParameter(delayEnabledParameterID),
-                             parameters.getParameter(spx::parameterInfo()[spx::modEnabled].id),
-                             parameters.getParameter(spx::parameterInfo()[spx::revEnabled].id),
-                             parameters.getParameter(rackBypassParameterID) };
+    midiMap.initialise(parameters);
 
     for (int tap = 0; tap < static_cast<int>(tapCount); ++tap)
     {
@@ -117,30 +106,22 @@ void MagicFootAudioProcessor::parameterValueChanged(int parameterIndex, float)
     }
 }
 
+int MagicFootAudioProcessor::namDelay() const noexcept
+{
+    // Keep compensation stable through amp, rack and host bypass.
+    return ampParameters[amp::namEnabled]->load() > 0.5f ? ampEngine.capture().latencySamples() : 0;
+}
+
+void MagicFootAudioProcessor::refreshLatency()
+{
+    const auto delaySamples = namDelay() + (studioSelected() ? mastering::Ceiling::latency : 0);
+    if (getLatencySamples() != delaySamples) setLatencySamples(delaySamples);
+}
+
 void MagicFootAudioProcessor::timerCallback()
 {
-    for (std::size_t i = 0; i < midiContinuousParameters.size(); ++i)
-    {
-        const auto value = pendingMidiValues[i].exchange(-1, std::memory_order_acq_rel);
-        if (value >= 0)
-        {
-            auto* parameter = midiContinuousParameters[i];
-            parameter->beginChangeGesture();
-            parameter->setValueNotifyingHost(static_cast<float>(value) / 127.0f);
-            parameter->endChangeGesture();
-        }
-    }
-    for (std::size_t i = 0; i < midiSwitchParameters.size(); ++i)
-    {
-        const auto toggles = pendingMidiToggles[i].exchange(0, std::memory_order_acq_rel);
-        if ((toggles & 1u) != 0)
-        {
-            auto* parameter = midiSwitchParameters[i];
-            parameter->beginChangeGesture();
-            parameter->setValueNotifyingHost(parameter->getValue() >= 0.5f ? 0.0f : 1.0f);
-            parameter->endChangeGesture();
-        }
-    }
+    refreshLatency();
+    midiMap.flush();
     if (!modModeChangedByUser.exchange(false, std::memory_order_acq_rel))
         return;
     // Manual mode switch: Stereo Phasing defaults to 0 % feedback (SPX), Flange to 50 %,
@@ -162,20 +143,7 @@ void MagicFootAudioProcessor::collectMidiControls(const juce::MidiBuffer& midiMe
         if (metadata.numBytes != 3 || (metadata.data[0] & 0xf0) != 0xb0
             || metadata.data[1] > 127 || metadata.data[2] > 127)
             continue;
-        const auto cc = metadata.data[1];
-        const auto value = metadata.data[2];
-        const auto knob = cc == 11 ? 0 : cc == 1 ? 1 : cc == 2 ? 2 : -1;
-        if (knob >= 0)
-            pendingMidiValues[static_cast<std::size_t>(knob)].store(value, std::memory_order_release);
-        if (cc >= 80 && cc <= 84)
-        {
-            const auto index = static_cast<std::size_t>(cc - 80);
-            const auto channel = static_cast<std::size_t>(metadata.data[0] & 0x0f);
-            const auto down = value >= 64;
-            if (down && !midiSwitchDown[index][channel])
-                pendingMidiToggles[index].fetch_add(1, std::memory_order_release);
-            midiSwitchDown[index][channel] = down;
-        }
+        midiMap.receive(metadata.data[1], (metadata.data[0]&15)+1, metadata.data[2]);
     }
 }
 
@@ -384,8 +352,7 @@ bool MagicFootAudioProcessor::isImportedFieldUserModified(const juce::String& ke
 void MagicFootAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
 {
     juce::ignoreUnused(samplesPerBlock);
-    for (auto& channels : midiSwitchDown)
-        channels.fill(false);
+    midiMap.prepare();
     pendingOfflineStateSnap.store(false, std::memory_order_relaxed);
     auto values = getSpxParameters();
     auto delayValues = getCurrentParameters();
@@ -397,13 +364,19 @@ void MagicFootAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlo
     }
     delay.prepare(sampleRate, delayValues);
     ampEngine.prepare(sampleRate, getAmpParameters());
+    dryAlignment.prepare(sampleRate, mastering::Ceiling::latency);
+    studioLimiter.prepare(sampleRate);
+    useStudio = studioSelected();
+    limiterMeterGain.store(1);
+    gateMeterGain.store(1);
+    inputCheck.prepare(sampleRate);
+    refreshLatency();
     spxEffects.prepare(sampleRate, values);
     auto reverb = values;
     reverb[spx::modEnabled] = 0;
     reverb[spx::routing] = 0;
     if (values[spx::combinedRouting] > 0.5f || ampMultiChainParameter->load() < 0.5f)
     {
-        reverb[spx::revEnabled] = 1;
         reverb[spx::revMix] = 100;
     }
     combinedReverb.prepare(sampleRate, reverb);
@@ -414,14 +387,14 @@ void MagicFootAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlo
     combinedDelayLevel.reset(sampleRate, 0.02);
     combinedReverbLevel.reset(sampleRate, 0.02);
     outputGain.reset(sampleRate, 0.02);
-    outputGain.setCurrentAndTargetValue(juce::Decibels::decibelsToGain(trimDb->load() + outputDb->load()));
+    outputGain.setCurrentAndTargetValue(juce::Decibels::decibelsToGain(trimDb->load() + midiMap.read(MidiLearn::output)));
     peakGain = 1;
     releaseStep = static_cast<float>(1.0 - std::exp(-1.0 / (0.1 * sampleRate)));
     rackActive.reset(sampleRate, 0.02);
-    rackActive.setCurrentAndTargetValue(rackBypassParameter->load() > 0.5f ? 0.0f : 1.0f);
+    rackActive.setCurrentAndTargetValue(midiMap.read(MidiLearn::bypass) > 0.5f ? 0.0f : 1.0f);
     const auto mix = values[spx::combinedMix] * 0.01f;
     const auto balance = values[spx::combinedBalance] * 0.01f;
-    combinedDelayLevel.setCurrentAndTargetValue(delayEnabledParameter->load() > 0.5f
+    combinedDelayLevel.setCurrentAndTargetValue(midiMap.read(MidiLearn::delayOn) > 0.5f
         ? CombinedCalibration::delayLevel(mix, balance) : 0.0f);
     combinedReverbLevel.setCurrentAndTargetValue(values[spx::revEnabled] > 0.5f
         ? CombinedCalibration::reverbLevel(mix, balance) : 0.0f);
@@ -446,37 +419,71 @@ void MagicFootAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
                                            juce::MidiBuffer& midiMessages)
 {
     juce::ScopedNoDenormals noDenormals;
-    collectMidiControls(midiMessages);
     const auto restoredState = pendingOfflineStateSnap.exchange(false, std::memory_order_acq_rel);
     if (isNonRealtime())
     {
-        ampEngine.capture().finishPendingRestore();
+        if (restoredState) ampEngine.capture().finishPendingRestore();
         if (restoredState)
         {
             ampEngine.snapToParameters(getAmpParameters());
-            rackActive.setCurrentAndTargetValue(rackBypassParameter->load(std::memory_order_relaxed) > 0.5f
+            rackActive.setCurrentAndTargetValue(midiMap.read(MidiLearn::bypass) > 0.5f
                                                     ? 0.0f : 1.0f);
         }
     }
-    if (buffer.getNumSamples() == 0) return;
+    if (buffer.getNumSamples() == 0) { collectMidiControls(midiMessages); return; }
     float peak = 0;
     for (int c = 0; c < getTotalNumInputChannels(); ++c)
         peak = std::max(peak, buffer.getMagnitude(c, 0, buffer.getNumSamples()));
     recordPeak(inputPeak, peak);
-    const auto gain = juce::Decibels::decibelsToGain(trimDb->load() + outputDb->load());
+    inputCheck.process(buffer.getReadPointer(0), buffer.getReadPointer(getTotalNumInputChannels()-1), buffer.getNumSamples());
     if (restoredState && isNonRealtime())
     {
-        outputGain.setCurrentAndTargetValue(gain);
+        outputGain.setCurrentAndTargetValue(juce::Decibels::decibelsToGain(trimDb->load() + midiMap.read(MidiLearn::output)));
         peakGain = 1;
     }
-    outputGain.setTargetValue(gain);
-    renderRack(buffer);
+    const auto studio = studioSelected();
+    if (studio != useStudio || (restoredState && isNonRealtime()))
+    {
+        studioLimiter.reset();
+        peakGain = 1;
+        useStudio = studio;
+    }
+    if (studio)
+        studioLimiter.configure(ampParameters[amp::ceilingDb]->load(), ampParameters[amp::ceilingRelease]->load());
+    blockGain = 1;
+    // Bound the work of dense pedal streams to one control update per
+    // 16-sample interval. A late CC cannot affect samples before its group.
+    int cursor = 0;
+    const auto renderTo = [&](int end)
+    {
+        if (end <= cursor) return;
+        outputGain.setTargetValue(juce::Decibels::decibelsToGain(trimDb->load()+midiMap.read(MidiLearn::output)));
+        if (cursor == 0 && end == buffer.getNumSamples()) renderRack(buffer);
+        else
+        {
+            juce::AudioBuffer<float> part(buffer.getArrayOfWritePointers(),buffer.getNumChannels(),cursor,end-cursor);
+            renderRack(part);
+        }
+        cursor = end;
+    };
+    bool firstCC = true;
+    for (const auto m : midiMessages)
+    {
+        if (m.numBytes != 3 || (m.data[0]&0xf0)!=0xb0 || m.data[1]>127 || m.data[2]>127) continue;
+        const int position = juce::jlimit(0,buffer.getNumSamples(),m.samplePosition);
+        if (firstCC || position-cursor >= 16) renderTo(position);
+        firstCC = false;
+        midiMap.receive(m.data[1],(m.data[0]&15)+1,m.data[2]);
+    }
+    renderTo(buffer.getNumSamples());
+    limiterMeterGain.store(blockGain, std::memory_order_relaxed);
+    gateMeterGain.store(ampEngine.getGateGain(), std::memory_order_relaxed);
     recordPeak(outputPeak, buffer.getMagnitude(0, buffer.getNumSamples()));
 }
 
 void MagicFootAudioProcessor::finishRack(juce::AudioBuffer<float>& buffer)
 {
-    // Linked sample-peak limiter, instant attack and 100 ms release. No added latency.
+    // Live keeps the original linked sample-peak protection. Studio adds a 4x detector.
     constexpr float ceiling = 0.89125094f; // -1 dBFS
     auto* const* data = buffer.getArrayOfWritePointers();
     const int channels = getTotalNumOutputChannels();
@@ -489,16 +496,25 @@ void MagicFootAudioProcessor::finishRack(juce::AudioBuffer<float>& buffer)
             data[c][i] *= gain;
             peak = std::max(peak, std::abs(data[c][i]));
         }
+        if (useStudio)
+        {
+            float mono = data[0][i];
+            auto& right = channels == 2 ? data[1][i] : mono;
+            blockGain = std::min(blockGain, studioLimiter.tick(data[0][i], right));
+            continue;
+        }
         peakGain += (1 - peakGain) * releaseStep;
         if (peak * peakGain > ceiling) peakGain = ceiling / peak;
+        blockGain = std::min(blockGain, peakGain);
         for (int c = 0; c < channels; ++c) data[c][i] *= peakGain;
     }
 }
 
 void MagicFootAudioProcessor::renderRack(juce::AudioBuffer<float>& buffer)
 {
-    rackActive.setTargetValue(rackBypassParameter->load(std::memory_order_relaxed) > 0.5f ? 0.0f : 1.0f);
-    if (!rackActive.isSmoothing() && rackActive.getCurrentValue() == 1.0f)
+    rackActive.setTargetValue(midiMap.read(MidiLearn::bypass) > 0.5f ? 0.0f : 1.0f);
+    const int latency = namDelay() + (useStudio ? mastering::Ceiling::latency : 0);
+    if (!latency && !rackActive.isSmoothing() && rackActive.getCurrentValue() == 1.0f)
     {
         processRack(buffer);
         finishRack(buffer);
@@ -518,6 +534,7 @@ void MagicFootAudioProcessor::renderRack(juce::AudioBuffer<float>& buffer)
         {
             dryLeft[i] = left[i];
             dryRight[i] = inputs > 1 ? right[i] : left[i];
+            dryAlignment.tick(dryLeft[i], dryRight[i], latency);
         }
         float* channels[] { left, right };
         juce::AudioBuffer<float> chunk(channels, outputs, count);
@@ -575,13 +592,13 @@ void MagicFootAudioProcessor::processRack(juce::AudioBuffer<float>& buffer)
         tap.feedbackTimeMilliseconds = values[spx::combinedFeedbackTime];
     const auto mix = values[spx::combinedMix] * 0.01f;
     const auto balance = values[spx::combinedBalance] * 0.01f;
-    combinedDelayLevel.setTargetValue(delayEnabledParameter->load() > 0.5f
+    combinedDelayLevel.setTargetValue(midiMap.read(MidiLearn::delayOn) > 0.5f
         ? CombinedCalibration::delayLevel(mix, balance) : 0.0f);
     combinedReverbLevel.setTargetValue(values[spx::revEnabled] > 0.5f
         ? CombinedCalibration::reverbLevel(mix, balance) : 0.0f);
     auto reverb = values;
     reverb[spx::modEnabled] = 0;
-    reverb[spx::revEnabled] = 1;
+    if (combinedReverbLevel.getCurrentValue() > 0) reverb[spx::revEnabled] = 1;
     reverb[spx::revMix] = 100;
     reverb[spx::routing] = 0;
     auto modulation = values;
@@ -631,7 +648,19 @@ void MagicFootAudioProcessor::processBlockBypassed(juce::AudioBuffer<float>& buf
     {
         const auto peak = buffer.getMagnitude(0, buffer.getNumSamples());
         recordPeak(inputPeak, peak);
-        recordPeak(outputPeak, peak);
+        const int latency = namDelay() + (studioSelected() ? mastering::Ceiling::latency : 0);
+        if (useStudio) { studioLimiter.reset(); useStudio = false; }
+        limiterMeterGain.store(1);
+        gateMeterGain.store(1);
+        if (latency)
+        {
+            auto* left = buffer.getWritePointer(0);
+            auto* right = getTotalNumOutputChannels()>1 ? buffer.getWritePointer(1) : nullptr;
+            float unused = 0;
+            for (int i=0; i<buffer.getNumSamples(); ++i)
+                dryAlignment.tick(left[i], right ? right[i] : unused, latency);
+        }
+        recordPeak(outputPeak, buffer.getMagnitude(0, buffer.getNumSamples()));
     }
 }
 
@@ -683,7 +712,7 @@ double MagicFootAudioProcessor::getTailLengthSeconds() const
     if (usesCombinedFeedback)
         maximumDelayMs = juce::jmax(maximumDelayMs, static_cast<double>(values[spx::combinedFeedbackTime]));
     const auto feedback = usesCombinedFeedback ? std::abs(static_cast<double>(values[spx::combinedFeedback]) * 0.01)
-                                               : static_cast<double>(feedbackParameter->load());
+                                               : static_cast<double>(midiMap.read(MidiLearn::feedback));
     const auto repeats = feedback > 0.0
         ? std::ceil(std::log(0.001) / std::log(feedback))
         : 1.0;
@@ -732,6 +761,8 @@ unsigned int MagicFootAudioProcessor::setPresetBrowserState(const juce::ValueTre
 void MagicFootAudioProcessor::getStateInformation(juce::MemoryBlock& destinationData)
 {
     auto state = parameters.copyState();
+    midiMap.snapshot(state);
+    state.appendChild(midiMap.save(),nullptr);
     state.removeChild(state.getChildWithName(namStateType), nullptr);
     state.appendChild(getNamState(), nullptr);
     state.appendChild(getPresetBrowserState(), nullptr);
@@ -748,6 +779,9 @@ void MagicFootAudioProcessor::setStateInformation(const void* data, int sizeInBy
         if (xml->hasTagName(parameters.state.getType()))
         {
             auto state = juce::ValueTree::fromXml(*xml);
+            const auto mappings = state.getChildWithName("MidiLearn");
+            midiMap.restore(mappings);
+            state.removeChild(mappings,nullptr);
             const auto namState = state.getChildWithName(namStateType);
             state.removeChild(namState, nullptr);
             const auto importState = state.getChildWithName(importStateType);
@@ -779,9 +813,9 @@ void MagicFootAudioProcessor::setStateInformation(const void* data, int sizeInBy
                                      .getProperty("value", 0)) == 1)
                 addMissingParameter(spx::parameterInfo()[spx::modFeedback].id, 0);
             for (const auto& info : spx::parameterInfo())
-                addMissingParameter(info.id);
+                addMissingParameter(info.id, info.initial);
             for (const auto& info : amp::parameterInfo())
-                addMissingParameter(info.id);
+                addMissingParameter(info.id, info.initial);
             addMissingParameter(ampMultiChainParameterID);
             addMissingParameter(highRatioParameterID);
             for (const auto& info : comp::parameterInfo())
@@ -809,7 +843,6 @@ void MagicFootAudioProcessor::setStateInformation(const void* data, int sizeInBy
             restoreImportState(importState);
             setPresetBrowserState(browserState);
             restoreNamState(namState);
-            pendingOfflineStateSnap.store(true, std::memory_order_release);
         }
     }
 }
@@ -840,6 +873,7 @@ bool MagicFootAudioProcessor::applyUb99Patch(const Ub99Bank::Patch& patch,
     if (!patch.toMultiTapParameters(imported, &rawFields))
         return false;
 
+    midiMap.flush();
     const EditTrackingSuppressor suppress(suppressEditTracking);
     const auto setParameter = [this](const juce::String& parameterID, float value)
     {
@@ -905,6 +939,21 @@ spx::Values MagicFootAudioProcessor::getSpxParameters() const
     spx::Values values {};
     for (std::size_t i = 0; i < values.size(); ++i)
         values[i] = spxParameters[i]->load(std::memory_order_relaxed);
+    values[spx::revMix] = midiMap.read(MidiLearn::reverb);
+    values[spx::modEnabled] = midiMap.read(MidiLearn::modOn);
+    values[spx::revEnabled] = midiMap.read(MidiLearn::revOn);
+    values[spx::infinityFreeze] = midiMap.read(MidiLearn::freeze);
+    values[spx::modMix] = midiMap.read(MidiLearn::modMix);
+    values[spx::modRate] = midiMap.read(MidiLearn::rate);
+    values[spx::modDepth] = midiMap.read(MidiLearn::depth);
+    values[spx::pitch1] = midiMap.read(MidiLearn::pitchA);
+    values[spx::pitch2] = midiMap.read(MidiLearn::pitchB);
+    values[spx::microWidth] = midiMap.read(MidiLearn::width);
+    values[spx::revTime] = midiMap.read(MidiLearn::decay);
+    values[spx::infinitySize] = midiMap.read(MidiLearn::size);
+    values[spx::combinedMix] = midiMap.read(MidiLearn::combined);
+    values[spx::combinedBalance] = midiMap.read(MidiLearn::balance);
+    values[spx::parallelMix] = midiMap.read(MidiLearn::parallel);
     return values;
 }
 
@@ -914,6 +963,7 @@ bool MagicFootAudioProcessor::applySpxPatch(const Ub99Bank::Patch& patch, std::s
     Ub99Bank::RawFields rawFields;
     if (!spx::mapPatch(patch, imported, error, &rawFields))
         return false;
+    midiMap.flush();
     const EditTrackingSuppressor suppress(suppressEditTracking);
     for (std::size_t i = 0; i < imported.size(); ++i)
         setImportedParameter(spx::parameterInfo()[i].id, imported[i]);
@@ -931,8 +981,9 @@ bool MagicFootAudioProcessor::applyAmpPatch(const Ub99Bank::Patch& patch, std::s
     spx::AmpPatch imported;
     if (!spx::mapAmpPatch(patch, imported, error))
         return false;
+    midiMap.flush();
     const EditTrackingSuppressor suppress(suppressEditTracking);
-    for (std::size_t i = 0; i < imported.values.size(); ++i)
+    for (std::size_t i = 0; i < amp::protection; ++i)
         setImportedParameter(amp::parameterInfo()[i].id, imported.values[i]);
     for (std::size_t i = 0; i < imported.compressor.size(); ++i)
     {
@@ -1028,12 +1079,15 @@ bool MagicFootAudioProcessor::applySongFactoryPreset(std::size_t index, std::str
         return false;
     }
 
+    midiMap.flush();
     const EditTrackingSuppressor suppress(suppressEditTracking);
     restoreImportState({});
     for (auto* parameter : getParameters())
     {
         auto* ranged = static_cast<juce::RangedAudioParameter*>(parameter);
-        if (ranged->getParameterID() == rackBypassParameterID || ranged->getParameterID() == outputID)
+        if (ranged->getParameterID() == rackBypassParameterID || ranged->getParameterID() == outputID
+            || ranged->getParameterID() == "outputProtection" || ranged->getParameterID() == "outputCeiling"
+            || ranged->getParameterID() == "outputRelease")
             continue;
         parameter->beginChangeGesture();
         parameter->setValueNotifyingHost(parameter->getDefaultValue());
@@ -1042,6 +1096,7 @@ bool MagicFootAudioProcessor::applySongFactoryPreset(std::size_t index, std::str
 
     const auto set = [this](const char* id, float value) { setImportedParameter(id, value); };
     const auto& rig = rigs[index];
+    set("ampGateMode", 0);
     set("ampEnabled", 1); set("ampType", static_cast<float>(rig.ampType));
     set("ampCabinet", static_cast<float>(rig.cab)); set("ampGain", rig.gain);
     set("ampTone", rig.tone); set("ampMaster", rig.master);
@@ -1049,6 +1104,8 @@ bool MagicFootAudioProcessor::applySongFactoryPreset(std::size_t index, std::str
     set("compAttack", 10); set("compRelease", 180); set("compLevel", 2);
     set(ampMultiChainParameterID, index == 0 ? 0.0f : 1.0f);
     set("spxModEnabled", rig.modMix > 0 ? 1.0f : 0.0f);
+    set("spxRevEngine", 0); set("spxInfinityFreeze", 0);
+    set("spxPitchEngine", 0); set("spxPhaseStages", 0);
     set("spxModMode", static_cast<float>(rig.modMode)); set("spxModRate", rig.modRate);
     set("spxModDepth", rig.modDepth); set("spxModMix", rig.modMix);
     set("spxModFeedback", rig.modMode == 5 ? -20.0f : 0.0f);
@@ -1146,6 +1203,11 @@ amp::Values MagicFootAudioProcessor::getAmpParameters() const
     amp::Values values {};
     for (std::size_t i = 0; i < values.size(); ++i)
         values[i] = ampParameters[i]->load(std::memory_order_relaxed);
+    values[amp::enabled] = midiMap.read(MidiLearn::ampOn);
+    values[amp::gain] = midiMap.read(MidiLearn::gain);
+    values[amp::master] = midiMap.read(MidiLearn::master);
+    values[amp::tone] = midiMap.read(MidiLearn::tone);
+    values[amp::gateThreshold] = midiMap.read(MidiLearn::threshold);
     return values;
 }
 
@@ -1163,6 +1225,7 @@ bool MagicFootAudioProcessor::applyCombinedPatch(const Ub99Bank::Patch& patch, s
     spx::CombinedPatch imported;
     if (!spx::mapCombinedPatch(patch, imported, error))
         return false;
+    midiMap.flush();
     const EditTrackingSuppressor suppress(suppressEditTracking);
     const auto set = [this](const juce::String& id, float value)
     {
@@ -1293,6 +1356,14 @@ MagicFootAudioProcessor::createParameterLayout()
         juce::StringArray choices;
         if (index == spx::modMode)
             choices = { "Symphonic", "Stereo Phasing", "Tremolo", "Dual Pitch", "Chorus", "Flange" };
+        else if (index == spx::revEngine)
+            choices = { "Classic", "SPX Infinity" };
+        else if (index == spx::pitchEngine)
+            choices = { "Classic", "HQ Pitch", "MicroPitch" };
+        else if (index == spx::phaseStages)
+            choices = { "Classic", "4 stages", "6 stages", "8 stages", "12 stages" };
+        else if (index == spx::phaseVoice)
+            choices = { "Vintage", "Modern" };
         else if (index == spx::modWave)
             choices = { "Sine", "Triangle" };
         else if (index == spx::revMode)
@@ -1308,7 +1379,7 @@ MagicFootAudioProcessor::createParameterLayout()
         if (!choices.isEmpty())
             layout.add(std::make_unique<juce::AudioParameterChoice>(
                 juce::ParameterID { info.id, 1 }, info.name, choices, static_cast<int>(info.initial)));
-        else if (index == spx::modEnabled || index == spx::revEnabled || index == spx::vintageClock)
+        else if (index == spx::modEnabled || index == spx::revEnabled || index == spx::vintageClock || index == spx::infinityFreeze)
             layout.add(std::make_unique<SnappedBoolParameter>(
                 juce::ParameterID { info.id, 1 }, info.name, info.initial > 0));
         else
@@ -1385,7 +1456,7 @@ MagicFootAudioProcessor::createParameterLayout()
     for (const auto& info : amp::parameterInfo())
     {
         const auto index = static_cast<std::size_t>(&info - amp::parameterInfo().data());
-        if (index == amp::namEnabled || index == amp::namInputCalDbu) continue;
+        if (index >= amp::namEnabled) continue;
         const juce::ParameterID id { info.id, 1 };
         if (index == amp::enabled)
             layout.add(std::make_unique<SnappedBoolParameter>(id, info.name, false));
@@ -1441,6 +1512,22 @@ MagicFootAudioProcessor::createParameterLayout()
             juce::ParameterID { id, 1 }, id == trimID ? "Patch Trim" : "Global Output",
             juce::NormalisableRange<float>(id == trimID ? -24.0f : -60.0f, 12.0f, 0.1f),
             0.0f, juce::AudioParameterFloatAttributes().withLabel("dB")));
+    // Append after Global Output to preserve all existing host indices.
+    for (std::size_t i = spx::pitchEngine; i < spx::parameterCount; ++i)
+        addSpx(static_cast<spx::Parameter>(i));
+    for (std::size_t i = amp::gateMode; i < amp::parameterCount; ++i)
+    {
+        const auto& info = amp::parameterInfo()[i];
+        const juce::ParameterID id { info.id, 1 };
+        if (i == amp::gateMode || i == amp::protection)
+            layout.add(std::make_unique<juce::AudioParameterChoice>(id, info.name,
+                i == amp::gateMode ? juce::StringArray{"Classic","Advanced"}
+                                   : juce::StringArray{"Live","Ceiling 4x"}, 0));
+        else
+            layout.add(std::make_unique<juce::AudioParameterFloat>(id, info.name,
+                juce::NormalisableRange<float>(info.minimum, info.maximum, info.step, info.skew),
+                info.initial, juce::AudioParameterFloatAttributes().withLabel(info.unit)));
+    }
     return layout;
 }
 
@@ -1449,6 +1536,7 @@ juce::Result MagicFootAudioProcessor::loadNamFile(const juce::File& file)
     if (!file.hasFileExtension("nam"))
         return juce::Result::fail("Please select a .nam capture.");
     const auto error = ampEngine.capture().load({ file.getFullPathName().toStdString(), {}, {} });
+    refreshLatency();
     if (!error.empty()) return juce::Result::fail(juce::String::fromUTF8(error.c_str()));
     auto* cabinet = parameters.getParameter(amp::parameterInfo()[amp::cabinet].id);
     cabinet->beginChangeGesture();
@@ -1481,6 +1569,7 @@ void MagicFootAudioProcessor::restoreNamState(const juce::ValueTree& state, cons
                            .getChildFile(relativePath).getFullPathName();
     ampEngine.capture().restore({ state.getProperty("path").toString().toStdString(),
                                  relativePath.toStdString(), state.getProperty("json").toString().toStdString() });
+    pendingOfflineStateSnap.store(true, std::memory_order_release);
 }
 
 juce::String MagicFootAudioProcessor::getNamStatus() const
@@ -1496,9 +1585,9 @@ juce::String MagicFootAudioProcessor::getNamPath() const
 MultiTapDelay::Parameters MagicFootAudioProcessor::getCurrentParameters() const
 {
     MultiTapDelay::Parameters current;
-    current.mix = delayEnabledParameter->load(std::memory_order_relaxed) >= 0.5f
-        ? mixParameter->load(std::memory_order_relaxed) : 0.0f;
-    current.feedback = feedbackParameter->load(std::memory_order_relaxed);
+    current.mix = midiMap.read(MidiLearn::delayOn) >= 0.5f
+        ? midiMap.read(MidiLearn::mix) : 0.0f;
+    current.feedback = midiMap.read(MidiLearn::feedback);
     current.routing = static_cast<MultiTapDelay::Routing>(
         static_cast<int>(routingParameter->load(std::memory_order_relaxed)));
     current.feedbackLowCutHz = lowCutParameter->load(std::memory_order_relaxed);

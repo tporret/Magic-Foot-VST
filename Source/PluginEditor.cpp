@@ -552,14 +552,20 @@ MagicFootAudioProcessorEditor::MagicFootAudioProcessorEditor(MagicFootAudioProce
     for (auto* scrollbar : { &editingViewport.getVerticalScrollBar(), &editingViewport.getHorizontalScrollBar() })
         scrollbar->setColour(juce::ScrollBar::thumbColourId, MagicFootTheme::mint.withAlpha(0.65f));
     addChildComponent(editingViewport);
-    setResizeLimits(1000, 400, 1256, 824);
+    addAndMakeVisible(midiButton);
+    addChildComponent(midiPanel);
+    midiButton.onClick = [this] {
+        midiPanel.setVisible(true);
+        midiPanel.toFront(true);
+    };
+    setResizeLimits(1000, 400, 1256, 924);
     showTapShapePage(false);
     showDelayEditor(false);
 }
 
 void MagicFootAudioProcessorEditor::resizeForEditing()
 {
-    auto height = editingSpx ? 716 : 824;
+    auto height = editingSpx ? 716 : editingAmp ? 924 : 824;
     const auto& displays = juce::Desktop::getInstance().getDisplays();
     const auto* display = displays.getDisplayForRect(getScreenBounds());
     if (display == nullptr) display = displays.getPrimaryDisplay();
@@ -918,11 +924,14 @@ void MagicFootAudioProcessorEditor::paintDelayEditor(juce::Graphics& graphics)
 
 void MagicFootAudioProcessorEditor::resized()
 {
+    midiPanel.setBounds(getLocalBounds());
+    midiButton.setVisible(!editingDelay && !editingAmp && !editingSpx);
+    midiButton.setBounds(getWidth()-166,15,142,32);
     for (auto& slider : levelSliders) slider.setVisible(!editingDelay && !editingSpx && !editingAmp);
     levelSliders[0].setBounds(132, 478, 281, 34);
     levelSliders[1].setBounds(555, 478, 280, 34);
     editingViewport.setBounds(0, 76, getWidth(), juce::jmax(0, getHeight() - 76));
-    editingContent.setSize(984, editingSpx ? 640 : 748);
+    editingContent.setSize(984, editingSpx ? 640 : editingAmp ? 848 : 748);
     delayControls.setBounds(0, -76, 1000, 824);
     routingPreviews.setBounds(getLocalBounds());
     titleLabel.setBounds(24, 14, 184, 38);
@@ -964,7 +973,7 @@ void MagicFootAudioProcessorEditor::resized()
     miniPatchLabel.setBounds(740, 18, 236, 32);
     if (editingAmp)
     {
-        ampEditor.setBounds(24, 0, 952, 740);
+        ampEditor.setBounds(24, 0, 952, 840);
         return;
     }
     if (editingSpx)
@@ -1002,6 +1011,15 @@ void MagicFootAudioProcessorEditor::resized()
 
 void MagicFootAudioProcessorEditor::timerCallback()
 {
+    const auto activity = processor.midiMap.activity();
+    if (activity != lastMidiActivity)
+    {
+        lastMidiActivity = activity;
+        midiFlash = 6;
+        midiButton.setColour(juce::TextButton::buttonColourId,juce::Colour(0xff007b61));
+    }
+    else if (midiFlash>0 && --midiFlash==0)
+        midiButton.removeColour(juce::TextButton::buttonColourId);
     if (levelSliders[0].isVisible())
     {
         const auto previous = meterDb;

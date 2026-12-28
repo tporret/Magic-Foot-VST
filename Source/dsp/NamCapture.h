@@ -25,7 +25,10 @@ public:
     std::string status() const;
 
     // A bounded hazard-pointer pin; reclamation stays on the control/loader thread.
+    // Report the padded round-trip delay (zero when rates match).
+    int latencySamples() const noexcept;
     void beginBlock();
+    void processBlock(const float* src, float* dst, int count, float driveDb, float referenceDbu);
     float process(float input, float driveDb, float referenceDbu);
     void endBlock();
 

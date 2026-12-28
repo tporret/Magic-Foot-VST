@@ -152,11 +152,12 @@ void measureLatency(double rate)
             }
     }
     const auto measured = -std::atan2(cosine, sine) / omega;
-    const auto expected = rate == 48000 ? 0.0 : 32 + 32 * rate / 48000;
+    const auto expected = rate == 48000 ? 0.0 : std::ceil(32 + 32 * rate / 48000);
     const auto reported = processor->getLatencySamples();
     std::cout << "LATENCY rate=" << rate << " measured_samples=" << measured
               << " expected_group_delay_samples=" << expected << " host_reported_samples=" << reported
               << " alignment=" << (std::abs(reported - measured) < 0.1 ? "MATCH" : "MISMATCH") << std::endl;
+    require(reported == expected, "Host latency disagrees with converter");
     require(std::abs(measured - expected) < 0.1, "NAM latency measurement disagrees with conversion timing");
 }
 
@@ -196,7 +197,8 @@ struct Stats
     }
 };
 
-void measureChorus(const juce::File& model, const juce::File& bankFile, const juce::File& audioFile)
+void measureChorus(const juce::File& model, const juce::File& bankFile, const juce::File& audioFile,
+                   juce::OutputStream* dryReferenceRender = nullptr)
 {
     juce::MemoryBlock bytes;
     require(bankFile.loadFileAsData(bytes), "Cannot read UB99 bank");
@@ -214,15 +216,27 @@ void measureChorus(const juce::File& model, const juce::File& bankFile, const ju
     std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(audioFile));
     require(reader != nullptr && reader->numChannels == 2 && reader->sampleRate == 44100
             && reader->lengthInSamples >= 20 * 44100, "Need a 20-second 44.1 kHz stereo WAV fixture");
-    constexpr int blockSize = 512, total = 20 * 44100, warmup = 2 * 44100;
+    constexpr int blockSize = 512, warmup = 2 * 44100;
+    const int total = dryReferenceRender ? static_cast<int>(reader->lengthInSamples) : 20 * 44100;
     juce::AudioBuffer<float> input(2, total);
     require(reader->read(&input, 0, total, 0, true, true), "Cannot read input WAV");
 
     auto processor = std::make_unique<MagicFootAudioProcessor>();
     require(processor->applyUb99Patch(*patch), "Cannot apply AH Chorus1");
-    loadModel(*processor, model);
+    if (!dryReferenceRender) loadModel(*processor, model);
     processor->prepareToPlay(reader->sampleRate, blockSize);
-    require(processor->getNamStatus().startsWith("READY"), "Chorus model did not prepare");
+    if (!dryReferenceRender)
+        require(processor->getNamStatus().startsWith("READY"), "Chorus model did not prepare");
+    else
+    {
+        MultiTapDelay::Parameters p;
+        require(patch->toMultiTapParameters(p), "Invalid delay parameters");
+        std::cout << "AH Chorus1 only, mix=" << p.mix << ", feedback=" << p.feedback << '\n';
+        for (const auto& tap : p.taps)
+            std::cout << "tap " << tap.enabled << " ms=" << tap.delayMilliseconds
+                      << " pan=" << tap.pan << " level=" << tap.level
+                      << " Hz=" << tap.lfoRateHz << " depth_ms=" << tap.lfoDepthMilliseconds << '\n';
+    }
     juce::AudioBuffer<float> buffer(2, blockSize);
     juce::MidiBuffer midi;
     Stats in, out;
@@ -233,6 +247,10 @@ void measureChorus(const juce::File& model, const juce::File& bankFile, const ju
         for (int channel = 0; channel < 2; ++channel)
             chunk.copyFrom(channel, 0, input, channel, start, count);
         processor->processBlock(chunk, midi);
+        if (dryReferenceRender)
+            for (int i=0; i<count; ++i)
+                for (int c=0; c<2; ++c)
+                    require(dryReferenceRender->writeFloat(chunk.getSample(c,i)), "Cannot write patch render");
         for (int i = 0; i < count; ++i)
             if (start + i >= warmup)
             {
@@ -242,7 +260,7 @@ void measureChorus(const juce::File& model, const juce::File& bankFile, const ju
     }
     std::cout << "CHORUS patch=AH_Chorus1 bank=" << bankFile.getFullPathName()
               << " input=" << audioFile.getFullPathName()
-              << " rate=44100 block=512 analysed_seconds=2..20\n";
+              << " rate=44100 block=512 analysed_seconds=2.." << total/44100.0 << "\n";
     in.print("INPUT");
     out.print("OUTPUT");
 }
@@ -253,6 +271,18 @@ int main(int argc, char** argv)
     juce::ScopedJuceInitialiser_GUI init;
     try
     {
+        if (argc == 5 && juce::String(argv[1]) == "--chorus-only")
+        {
+            const juce::File destination(juce::String::fromUTF8(argv[4]));
+            require(!destination.exists(), "Choose a new output file");
+            juce::FileOutputStream output(destination);
+            require(output.openedOk(), "Cannot open output");
+            measureChorus({}, juce::File(juce::String::fromUTF8(argv[2])),
+                          juce::File(juce::String::fromUTF8(argv[3])), &output);
+            output.flush();
+            require(output.getStatus().wasOk(), "Output flush failed");
+            return 0;
+        }
         require(argc == 4, "Usage: BenchmarkTests <model.nam> <bank.ub9> <stereo-44100.wav>");
         const juce::File model(juce::String::fromUTF8(argv[1]));
         const juce::File bank(juce::String::fromUTF8(argv[2]));

@@ -13,3 +13,6 @@
 /VST-MagicFoot-*.wav
 __pycache__/
 *.py[cod]
+/build-release/
+/mf*.log
+/MF7-UB99-probe.wav

@@ -4,6 +4,7 @@
 
 #include "AmpEditor.h"
 #include "PluginProcessor.h"
+#include "MidiPanel.h"
 #include "PolledAttachments.h"
 #include "SpxEditor.h"
 #include "UserPresets.h"
@@ -102,6 +103,10 @@ private:
     std::atomic<float>* rackBypassValue = nullptr;
     juce::ToggleButton moduleEnabledToggle;
     juce::Label miniPatchLabel;
+    juce::TextButton midiButton {"MIDI LEARN"};
+    MidiPanel midiPanel { processor.midiMap };
+    unsigned lastMidiActivity = 0;
+    int midiFlash = 0;
     juce::TextButton tapMainPageButton { "TAPS 1-8" };
     std::array<juce::Slider, 3> overviewKnobs;
     std::array<juce::RangedAudioParameter*, 3> overviewKnobParameters {};

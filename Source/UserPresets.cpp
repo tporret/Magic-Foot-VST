@@ -84,6 +84,8 @@ juce::Result UserPresets::save(const juce::String& name, juce::File& savedFile,
         if (file.getFileNameWithoutExtension().equalsIgnoreCase(name))
             return juce::Result::fail("A preset with that name already exists. Choose another name.");
 
+    if (auto* magicFoot = dynamic_cast<MagicFootAudioProcessor*>(&processor))
+        magicFoot->midiMap.flush();
     juce::XmlElement root("MagicFootPreset");
     root.setAttribute("version", 3);
     std::vector<float> values;
@@ -247,6 +249,11 @@ juce::Result UserPresets::load(const juce::File& file) const
             || id == MagicFootAudioProcessor::rackBypassParameterID
             || id == MagicFootAudioProcessor::highRatioParameterID
             || id.startsWith("comp")
+            || id == "ampGateMode" || id == "ampGateHysteresis" || id == "ampGateRange"
+            || id == "ampGateFilter" || id == "outputProtection" || id == "outputCeiling" || id == "outputRelease"
+            || id == "spxRevEngine" || id.startsWith("spxInfinity")
+            || id == "spxPitchEngine" || id == "spxMicroCross" || id == "spxMicroWidth"
+            || id == "spxPhaseStages" || id == "spxPhaseOffset" || id == "spxPhaseVoice"
             || (version != "3" && id == amp::parameterInfo()[amp::namInputCalDbu].id)
             || (version != "3" && id == amp::parameterInfo()[amp::namEnabled].id)
             || (missingAdded == addedIds.size() && addedIds.contains(id))
@@ -272,6 +279,8 @@ juce::Result UserPresets::load(const juce::File& file) const
         else
             return juce::Result::fail("Preset is missing a parameter.");
     }
+    if (auto* magicFoot = dynamic_cast<MagicFootAudioProcessor*>(&processor))
+        magicFoot->midiMap.flush();
     for (int i = 0; i < parameters.size(); ++i)
     {
         if (static_cast<juce::RangedAudioParameter*>(parameters[i])->getParameterID()

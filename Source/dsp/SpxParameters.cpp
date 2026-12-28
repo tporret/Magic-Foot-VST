@@ -77,7 +77,18 @@ const std::array<ParameterInfo, parameterCount>& parameterInfo()
         { "spxSymLowPass", "Modulation Wet Low Pass", 0, 16000, 1, 0, "Hz" },
         { "spxParallelMix", "Reverb + Symphonic Level", 0, 100, 1, 50, "%" },
         { "spxParallelBalance", "Reverb / Symphonic Balance", 0, 100, 1, 50, "%" },
-        { "spxModFeedback", "Modulation Feedback", -99, 99, 1, 50, "%" }
+        { "spxModFeedback", "Modulation Feedback", -99, 99, 1, 50, "%" },
+        { "spxPitchEngine", "Dual Pitch Engine", 0, 2, 1, 0 },
+        { "spxMicroCross", "MicroPitch Crossfeed", 0, 100, 1, 0, "%" },
+        { "spxMicroWidth", "MicroPitch Width", 0, 100, 1, 100, "%" },
+        { "spxPhaseStages", "Stereo Phasing Stages", 0, 4, 1, 0 },
+        { "spxPhaseOffset", "Phaser Stereo Offset", 0, 180, 1, 90, "deg" },
+        { "spxPhaseVoice", "Phaser Voicing", 0, 1, 1, 0 },
+        { "spxRevEngine", "Reverb Engine", 0, 1, 1, 0 },
+        { "spxInfinityFreeze", "Infinity Freeze", 0, 1, 1, 0 },
+        { "spxInfinitySize", "Infinity Size", 25, 200, 1, 100, "%" },
+        { "spxInfinityRate", "Infinity Mod Rate", 0.05f, 5, 0.01f, 0.3f, "Hz" },
+        { "spxInfinityDepth", "Infinity Mod Depth", 0, 100, 1, 25, "%" }
     }};
     return info;
 }

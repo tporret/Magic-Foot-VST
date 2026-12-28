@@ -46,6 +46,112 @@ void set(MagicFootAudioProcessor& p, amp::Parameter index, float value)
     parameter->setValueNotifyingHost(parameter->convertTo0to1(value));
 }
 
+void testAdvancedGate()
+{
+    amp::Engine engine;
+    auto v = amp::defaultValues();
+    v[amp::enabled] = v[amp::gateMode] = 1;
+    v[amp::gateThreshold] = 8; // -30 dB
+    v[amp::gateHysteresis] = 12;
+    v[amp::gateRange] = 20;
+    v[amp::gateFilter] = 0;
+    v[amp::gateHold] = 1;
+    v[amp::gateDecay] = 6;
+    engine.prepare(48000,v);
+    const auto feed = [&](float level, float hz)
+    {
+        float block[64];
+        float* channels[] {block};
+        for (int b=0;b<180;++b)
+        {
+            for (int i=0;i<64;++i)
+                block[i] = level * std::sin(6.2831853f*hz*float(b*64+i)/48000);
+            engine.process(channels,1,1,64,v);
+        }
+        return engine.getGateGain();
+    };
+    require(std::abs(feed(.02f,1000)-.1f)<.001f, "Gate range incorrect");
+    require(feed(.08f,1000)>.99f, "Gate did not open");
+    require(feed(.02f,1000)>.99f, "Gate failed to sustain inside hysteresis");
+    require(std::abs(feed(.002f,1000)-.1f)<.001f, "Gate failed to close");
+    v[amp::gateFilter] = 400;
+    engine.prepare(48000,v);
+    require(feed(.05f,50)<.11f && feed(.05f,1200)>.99f, "Gate detector filtering");
+}
+
+void testCeiling()
+{
+    for (int rate : {44100,48000,96000})
+    {
+        mastering::Ceiling limiter;
+        limiter.prepare(rate);
+        limiter.configure(-1,100);
+        float peak = 0, gain = 1;
+        bool linked = true;
+        allocationCount = deallocationCount = 0;
+        trackAllocations = true;
+        for (int i=0;i<rate/4;++i)
+        {
+            // 0.8 sample peaks, but sqrt(2)*0.8 between samples.
+            float l = (i%4<2 ? .8f : -.8f), r = .5f*l;
+            gain = limiter.tick(l,r);
+            if (i>512) peak = std::max(peak,std::abs(l));
+            linked &= r == .5f*l;
+        }
+        trackAllocations = false;
+        require(!allocationCount && !deallocationCount && linked, "Ceiling linking or allocation");
+        require(peak > .59f && peak*std::sqrt(2.f) <= .892f && gain < .8f, "Intersample peak escaped");
+        for (int i=0;i<rate;++i)
+        {
+            float l=0,r=0;
+            gain = limiter.tick(l,r);
+        }
+        require(gain>.999f, "Ceiling did not recover");
+        MagicFootAudioProcessor p;
+        set(p,amp::protection,1);
+        p.parameters.getParameter("delayEnabled")->setValueNotifyingHost(0);
+        p.prepareToPlay(rate,256);
+        require(p.getLatencySamples()==128, "Ceiling host delay");
+        set(p,amp::gateMode,1);
+        set(p,amp::gateRange,42);
+        juce::MemoryBlock saved;
+        p.getStateInformation(saved);
+        set(p,amp::protection,0);
+        set(p,amp::gateRange,0);
+        p.setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
+        require(p.parameters.getRawParameterValue("outputProtection")->load()==1
+                && p.parameters.getRawParameterValue("ampGateRange")->load()==42, "MF-5 DAW recall");
+        juce::AudioBuffer<float> audio(2,256);
+        juce::MidiBuffer midi;
+        audio.clear();
+        audio.setSample(0,0,.25f);
+        allocationCount = deallocationCount = 0;
+        trackAllocations = true;
+        p.processBlock(audio,midi);
+        trackAllocations = false;
+        require(!allocationCount && !deallocationCount,"Studio callback allocation");
+        for (int i=0;i<256;++i)
+            require(std::abs(audio.getSample(0,i)-(i==128 ? .25f : 0.f))<.0001f, "Studio impulse");
+        auto state = p.getNamState();
+        state.setProperty("json",juce::String(identity),nullptr);
+        p.restoreNamState(state);
+        set(p,amp::namEnabled,1);
+        p.parameters.getParameter(MagicFootAudioProcessor::rackBypassParameterID)->setValueNotifyingHost(1);
+        p.prepareToPlay(rate,256);
+        const int expected = 128+(rate==44100 ? 62 : rate==48000 ? 0 : 96);
+        require(p.getLatencySamples()==expected,"Stacked NAM/Ceiling latency");
+        for (bool bypass : {false,true})
+        {
+            audio.clear();
+            audio.setSample(0,0,.25f);
+            if (bypass) p.processBlockBypassed(audio,midi);
+            else p.processBlock(audio,midi);
+            for (int i=0;i<256;++i)
+                require(audio.getSample(0,i)==(i==expected ? .25f : 0.f), "Stacked bypass timing");
+        }
+    }
+}
+
 void testDriveAndRouting()
 {
     amp::Engine engine;
@@ -100,9 +206,11 @@ void testRatesAndBlockSizes()
             for (int start = 0; start < static_cast<int>(output.size()); start += blockSize)
             {
                 capture.beginBlock();
-                for (int i = start; i < std::min(start + blockSize, static_cast<int>(output.size())); ++i)
-                    output[static_cast<std::size_t>(i)] = capture.process(
-                        0.1f * std::sin(static_cast<float>(2 * 3.141592653589793 * 1000 * i / rate)), 0, 12);
+                const auto n = std::min(blockSize, static_cast<int>(output.size()) - start);
+                for (int i = start; i < start+n; ++i)
+                    output[static_cast<std::size_t>(i)] =
+                        0.1f * std::sin(static_cast<float>(2 * 3.141592653589793 * 1000 * i / rate));
+                capture.processBlock(output.data()+start, output.data()+start, n, 0, 12);
                 capture.endBlock();
             }
             return output;
@@ -116,7 +224,7 @@ void testRatesAndBlockSizes()
         }
         require(std::abs(std::sqrt(energy / 10000) - 0.07071) < 0.001, "Rate converter gain mismatch");
         // Round-trip sinc delay: 32 host samples + 32 model samples.
-        const auto delay = rate == 48000 ? 0.0 : 32.0 + 32.0 * rate / 48000;
+        const auto delay = rate == 48000 ? 0.0 : std::ceil(32.0 + 32.0 * rate / 48000);
         double squaredError = 0;
         for (std::size_t i = 2000; i < small.size(); ++i)
         {
@@ -192,8 +300,16 @@ void testStateAndPresets(const juce::File& folder)
     p.restoreNamState(state);
     p.prepareToPlay(48000, 64);
     require(p.getNamStatus().startsWith("NAM ERROR"), "Missing capture not reported");
-    auto* last = dynamic_cast<juce::RangedAudioParameter*>(p.getParameters().getLast());
-    require(last != nullptr && last->getParameterID() == "namInputCalDbu", "Calibration must be last");
+    int index = p.getParameters().size() - 21;
+    for (auto id : {"namInputCalDbu", "patchTrimDb", "globalOutputDb", "spxPitchEngine",
+                    "spxMicroCross", "spxMicroWidth", "spxPhaseStages", "spxPhaseOffset", "spxPhaseVoice",
+                    "spxRevEngine", "spxInfinityFreeze", "spxInfinitySize", "spxInfinityRate", "spxInfinityDepth",
+                    "ampGateMode", "ampGateHysteresis", "ampGateRange", "ampGateFilter",
+                    "outputProtection", "outputCeiling", "outputRelease"})
+    {
+        auto* param = dynamic_cast<juce::RangedAudioParameter*>(p.getParameters()[index++]);
+        require(param && param->getParameterID() == id, "Calibration / trim automation order changed");
+    }
 
     // Legacy normalized Amp Type values must remain unchanged.
     auto old = juce::XmlDocument::parse(preset);
@@ -321,6 +437,45 @@ void testModelFamiliesAndSwapping()
     capture.endBlock();
 }
 
+void testSwapAndBypass()
+{
+    amp::NamCapture capture;
+    require(capture.load({ {}, {}, identity }).empty(), "Load initial model");
+    capture.prepare(48000);
+    float in[640], out[640];
+    std::fill_n(in, 640, 0.1f);
+    capture.beginBlock();
+    capture.processBlock(in, out, 640, 0, 12);
+    auto twice = identity;
+    twice.replace(twice.find("[1.0]"), 5, "[2.0]");
+    require(capture.load({ {}, {}, twice }).empty(), "Load replacement model");
+    capture.beginBlock();
+    capture.processBlock(in, out, 640, 0, 12);
+    require(std::abs(out[0]-0.1f)<0.001f && std::abs(out[639]-0.2f)<0.001f, "Swap endpoints");
+    for (int i=1; i<640; ++i)
+        require(std::abs(out[i]-out[i-1])<0.001f, "Abrupt model change");
+
+    for (int rate : {44100, 48000, 96000})
+    {
+        MagicFootAudioProcessor p;
+        auto state = p.getNamState();
+        state.setProperty("json", juce::String(identity), nullptr);
+        p.restoreNamState(state);
+        set(p, amp::namEnabled, 1);
+        set(p, amp::enabled, 1);
+        p.prepareToPlay(rate, 128);
+        const int delay = rate == 44100 ? 62 : rate == 48000 ? 0 : 96;
+        require(p.getLatencySamples()==delay, "Host latency mismatch");
+        juce::AudioBuffer<float> buffer(2,128);
+        juce::MidiBuffer midi;
+        buffer.clear();
+        buffer.setSample(0,0,1);
+        p.processBlockBypassed(buffer,midi);
+        for (int i=0;i<128;++i)
+            require(buffer.getSample(0,i)==(i==delay ? 1.f : 0.f), "Bypass impulse alignment");
+    }
+}
+
 void testProcessorAutomationAndChain()
 {
     MagicFootAudioProcessor p;
@@ -395,12 +550,94 @@ void testProcessorAutomationAndChain()
     require(render(values) < flat * 0.01, "NAM gate not routed");
 }
 
+void testMidiLearn()
+{
+    MagicFootAudioProcessor p;
+    auto& map = p.midiMap;
+    p.prepareToPlay(48000,64);
+    juce::AudioBuffer<float> audio(2,64);
+    juce::MidiBuffer midi;
+    auto send = [&](int ch,int cc,int value)
+    {
+        midi.clear();
+        midi.addEvent(juce::MidiMessage::controllerEvent(ch,cc,value),0);
+        audio.clear();
+        p.processBlock(audio,midi);
+    };
+    const auto initial = map.read(MidiLearn::gain);
+    map.arm(MidiLearn::gain,false);
+    send(3,11,84);
+    require(!map.learning() && map.binding(MidiLearn::mix).cc==-1
+        && map.binding(MidiLearn::gain).channel==3 && map.read(MidiLearn::gain)==initial,"Learn capture");
+    send(4,11,0);
+    require(map.read(MidiLearn::gain)==initial,"MIDI channel leak");
+    auto b = map.binding(MidiLearn::gain);
+    b.low=20; b.high=80; b.invert=true; b.curve=1;
+    map.assign(MidiLearn::gain,b);
+    send(3,11,127);
+    require(std::abs(map.read(MidiLearn::gain)-2)<.001f,"Pedal low endpoint");
+    send(3,11,0);
+    require(std::abs(map.read(MidiLearn::gain)-8)<.001f,"Pedal high endpoint");
+    send(3,11,63);
+    require(std::abs(map.read(MidiLearn::gain)-3.524f)<.01f,"Pedal curve");
+    juce::MemoryBlock state;
+    p.getStateInformation(state);
+    map.defaults();
+    p.setStateInformation(state.getData(),int(state.getSize()));
+    require(map.binding(MidiLearn::gain).pack()==b.pack() && map.binding(MidiLearn::mix).cc==-1
+        && std::abs(map.read(MidiLearn::gain)-3.524f)<.01f,"Mapping and pending CC session restore");
+    map.arm(MidiLearn::freeze,true);
+    send(1,65,0);
+    auto sw = map.binding(MidiLearn::freeze);
+    sw.momentary=true;
+    map.assign(MidiLearn::freeze,sw);
+    send(16,65,127);
+    require(map.read(MidiLearn::freeze)==1,"Omni momentary press");
+    send(16,65,0);
+    require(map.read(MidiLearn::freeze)==0,"Momentary release");
+    sw.cc=-1;
+    map.assign(MidiLearn::freeze,sw);
+    send(16,65,127);
+    require(map.read(MidiLearn::freeze)==0,"Clear binding");
+    send(3,11,127);
+    std::string error;
+    require(p.applySongFactoryPreset(0,error) && map.binding(MidiLearn::gain).pack()==b.pack(),
+            "Patch changed pedal map");
+    const float patchGain = p.parameters.getRawParameterValue("ampGain")->load();
+    p.flushPendingModeDefaults();
+    require(map.read(MidiLearn::gain)==patchGain && patchGain!=2,"Stale pedal value overwrote new patch");
+
+    MagicFootAudioProcessor volume;
+    volume.parameters.getParameter("delayEnabled")->setValueNotifyingHost(0);
+    volume.midiMap.assign(MidiLearn::output,{7});
+    volume.prepareToPlay(48000,64);
+    midi.clear();
+    midi.addEvent(juce::MidiMessage::controllerEvent(2,7,0),32);
+    float prior=.1f;
+    for (int k=0;k<20;++k)
+    {
+        for (int c=0;c<2;++c) std::fill_n(audio.getWritePointer(c),64,.1f);
+        volume.processBlock(audio,midi);
+        midi.clear();
+        for (int i=0;i<64;++i)
+        {
+            const float now=audio.getSample(0,i);
+            if (k==0 && i<32) require(std::abs(now-.1f)<.0001f,"Early CC");
+            require(std::abs(now-prior)<.001f,"Pedal discontinuity");
+            prior=now;
+        }
+    }
+    require(prior<.001f,"Pedal waited for UI timer");
+}
+
 void testMidiTrafficAllocations()
 {
     MagicFootAudioProcessor processor;
     processor.prepareToPlay(48000, 64);
     juce::AudioBuffer<float> audio(2, 64);
     juce::MidiBuffer midi;
+    audio.clear();
+    processor.midiMap.arm(MidiLearn::depth,false);
     for (int i = 0; i < 1024; ++i)
         midi.addEvent(juce::MidiMessage::controllerEvent(1, i % 2 == 0 ? 11 : 81, i % 128), i % 64);
     allocationCount = deallocationCount = 0;
@@ -480,12 +717,31 @@ int main()
     try
     {
         require(folder.createDirectory().wasOk(), "Test directory failed");
+        testAdvancedGate();
+        testCeiling();
         testDriveAndRouting();
         testRatesAndBlockSizes();
         testStateAndPresets(folder);
         testImmediateOfflineRestore();
         testModelFamiliesAndSwapping();
+        amp::InputCheck check;
+        check.prepare(48000);
+        check.start();
+        float peaks[480] { -0.75f }, quiet[480] {};
+        for (int i=0; i<999; ++i) check.process(peaks, quiet, 480);
+        require(!check.result().done(), "Peak test ended early");
+        check.process(quiet,quiet,480);
+        require(check.result().done() && std::abs(check.result().left-.75f)<.001f
+                && check.result().right==0, "Ten-second input peak");
+        check.cancel();
+        require(!check.result().done(), "Peak test cancellation");
+        check.start();
+        peaks[0] = 1.1f;
+        check.process(quiet, peaks, 480);
+        require(check.result().left==0 && check.result().right==1, "Stereo clipping and restart");
+        testSwapAndBypass();
         testProcessorAutomationAndChain();
+        testMidiLearn();
         testMidiTrafficAllocations();
         testMainEditorAutomation(folder);
         require(folder.deleteRecursively(), "Test cleanup failed");

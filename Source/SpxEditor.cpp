@@ -14,16 +14,18 @@ const std::array<std::array<std::vector<spx::Parameter>, 2>, 3> groups {{
         { spx::modEnabled, spx::modMode, spx::modMix, spx::modRate, spx::modDepth, spx::modDelay,
           spx::modWave, spx::modFeedback, spx::symHighPass, spx::symLowPass,
           spx::lowShelfFrequency, spx::lowShelfGain, spx::peakFrequency, spx::peakGain,
-          spx::peakQ, spx::highShelfFrequency, spx::highShelfGain },
-        { spx::pitchMode, spx::pitch1, spx::pitch2, spx::fine1, spx::fine2,
+          spx::peakQ, spx::highShelfFrequency, spx::highShelfGain, spx::phaseStages },
+        { spx::pitchEngine, spx::pitchMode, spx::pitch1, spx::pitch2, spx::fine1, spx::fine2,
           spx::pitchDelay1, spx::pitchDelay2, spx::pitchFeedback1, spx::pitchFeedback2,
-          spx::pitchLevel1, spx::pitchLevel2, spx::pitchPan1, spx::pitchPan2 }
+          spx::pitchLevel1, spx::pitchLevel2, spx::pitchPan1, spx::pitchPan2,
+          spx::microCross, spx::microWidth, spx::phaseOffset, spx::phaseVoice }
     }},
     {{
         { spx::revEnabled, spx::revMode, spx::revType, spx::revMix, spx::revTime, spx::revPreDelay,
           spx::revDiffusion, spx::revDensity, spx::revErDelay, spx::revErBalance,
-          spx::revRoomSize, spx::revLiveness, spx::revErNumber, spx::revFeedback },
-        { spx::revHighRatio, spx::revLowRatio, spx::revHighPass, spx::revLowPass,
+          spx::revRoomSize, spx::revLiveness, spx::revErNumber, spx::revFeedback, spx::infinitySize },
+        { spx::revEngine, spx::infinityFreeze, spx::infinityRate, spx::infinityDepth,
+          spx::revHighRatio, spx::revLowRatio, spx::revHighPass, spx::revLowPass,
           spx::revGateLevel, spx::revGateAttack, spx::revGateHold, spx::revGateDecay }
     }},
     {{
@@ -37,7 +39,7 @@ const std::array<std::array<std::vector<spx::Parameter>, 2>, 3> groups {{
 constexpr const char* pageNames[] { "MODULATION & PITCH", "REVERB & EARLY REFLECTIONS", "SPX ROUTING & WET EQ" };
 constexpr const char* panelNames[][2] {
     { "MODULATION / SHELF & PARAMETRIC EQ", "DUAL PITCH / MODULATION EQ CURVE" },
-    { "REVERB / EARLY REFLECTIONS", "DECAY RATIOS / FILTERS / GATE" },
+    { "REVERB / EARLY REFLECTIONS", "ENGINE / DECAY RATIOS / FILTERS / GATE" },
     { "ROUTING / HARDWARE CLOCK", "2-BAND WET EQ / DYNAMIC FILTER" }
 };
 }
@@ -86,7 +88,7 @@ SpxEditor::SpxEditor(juce::AudioProcessorValueTreeState& parameters)
         }
         else if (dynamic_cast<juce::AudioParameterBool*>(control.parameter) != nullptr)
         {
-            control.toggle.setButtonText(i == spx::vintageClock ? "31.25 kHz / PCM16" : "Enabled");
+            control.toggle.setButtonText(i == spx::vintageClock ? "31.25 kHz / PCM16" : i == spx::infinityFreeze ? "FREEZE" : "Enabled");
             control.toggle.onClick = [this, i] { setValue(i, controls[i].toggle.getToggleState() ? 1.0f : 0.0f); };
             addAndMakeVisible(control.toggle);
         }
@@ -180,6 +182,13 @@ void SpxEditor::refreshParameters()
     {
         switch (p)
         {
+            case spx::revEngine: return mode == 0 ? nullptr : "Reverb Algorithm (Reverb only)";
+            case spx::infinityFreeze: case spx::infinitySize: case spx::infinityDepth: case spx::infinityRate:
+                return mode == 0 && load(spx::revEngine) > 0.5f ? nullptr : "Reverb Engine (SPX Infinity only)";
+            case spx::microCross: case spx::microWidth:
+                return load(spx::pitchEngine) == 2 ? nullptr : "Dual Pitch Engine (MicroPitch only)";
+            case spx::phaseOffset: case spx::phaseVoice:
+                return load(spx::phaseStages) > 0 ? nullptr : "Stereo Phasing Stages (all-pass only)";
             case spx::modMix: return parallel ? "Reverb + Symphonic Level / Balance" : nullptr;
             case spx::revMix: return combined ? "Combined Wet Level / Balance"
                                     : parallel ? "Reverb + Symphonic Level / Balance" : nullptr;
@@ -241,10 +250,9 @@ void SpxEditor::resized()
         for (std::size_t position = 0; position < indices.size(); ++position)
         {
             auto& control = controls[indices[position]];
-            const auto pitchPanel = currentPage == 0 && panel == 1;
-            const auto slot = pitchPanel && position > 0 ? position - 1 : position;
+            const auto slot = position;
             const auto cx = x + 16 + static_cast<int>(slot % 2) * (cellWidth + 8);
-            const auto cy = 198 + static_cast<int>(slot / 2 + (pitchPanel && position > 0 ? 1 : 0)) * 44;
+            const auto cy = 198 + static_cast<int>(slot / 2) * 44;
             control.label.setVisible(true);
             control.slider.setVisible(control.choice.getNumItems() == 0
                                        && dynamic_cast<juce::AudioParameterBool*>(control.parameter) == nullptr);
@@ -361,6 +369,16 @@ void SpxEditor::paint(juce::Graphics& g)
             else
             {
                 juce::Path envelope;
+                const bool infinity = value(spx::revEngine) > 0.5f && value(spx::revMode) == 0;
+                const bool frozen = infinity && value(spx::infinityFreeze) > 0.5f;
+                if (frozen)
+                {
+                    g.setColour(juce::Colour(0xffffbf54));
+                    g.setFont(mono(18));
+                    g.drawText(value(spx::revEnabled) > 0.5f ? "SPX INFINITY  /  FROZEN" : "FREEZE  /  BYPASSED",
+                               plot.toNearestInt(), juce::Justification::centred);
+                    continue;
+                }
                 const auto seconds = physical(spx::revTime);
                 for (int pixel = 0; pixel <= static_cast<int>(plot.getWidth()); ++pixel)
                 {

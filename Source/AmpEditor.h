@@ -66,7 +66,10 @@ private:
     static constexpr std::size_t compControl(comp::Parameter parameter) { return amp::parameterCount + parameter; }
     juce::ToggleButton speakerSimButton { "Speaker Sim" };
     juce::TextButton loadNamButton { "LOAD .NAM" };
-    juce::Label namFilename;
+    juce::Label namFilename, checkResult;
+    juce::ComboBox interfaceProfile;
+    juce::TextButton checkInput { "Test 10s" };
+    bool checking = false;
     std::unique_ptr<juce::FileChooser> namChooser;
     MagicFootAudioProcessor* processor = nullptr;
     bool namVisible = false;
@@ -74,5 +77,5 @@ private:
     std::array<juce::Label, 5> headings;
     EqCurve preCurve, postCurve;
     std::atomic<float>* gainReductionMeter = nullptr;
-    float shownGainReductionDb = 0;
+    float shownGainReductionDb = 0, gateDb = 0, limiterDb = 0;
 };

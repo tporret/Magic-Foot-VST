@@ -53,6 +53,15 @@ bool testStateAndLegacy(MagicFootAudioProcessor& processor)
     set(processor, spx::modRate, 3.75f);
     set(processor, spx::revTime, 57);
     set(processor, spx::fine1, -37);
+    set(processor, spx::pitchEngine, 2);
+    set(processor, spx::microCross, 37);
+    set(processor, spx::phaseStages, 4);
+    set(processor, spx::phaseOffset, 131);
+    set(processor, spx::revEnabled, 1);
+    set(processor, spx::revEngine, 1);
+    set(processor, spx::infinityFreeze, 1);
+    set(processor, spx::infinitySize, 153);
+    if (!std::isinf(processor.getTailLengthSeconds())) return false;
     set(processor, spx::vintageClock, 1);
     const auto get = [&](spx::Parameter index)
     {
@@ -62,7 +71,15 @@ bool testStateAndLegacy(MagicFootAudioProcessor& processor)
     processor.getStateInformation(state);
     set(processor, spx::modRate, 40);
     set(processor, spx::fine1, 50);
+    set(processor, spx::pitchEngine, 0);
+    set(processor, spx::phaseStages, 0);
+    set(processor, spx::revEngine, 0);
+    set(processor, spx::infinityFreeze, 0);
+    set(processor, spx::infinitySize, 25);
     processor.setStateInformation(state.getData(), static_cast<int>(state.getSize()));
+    if (get(spx::pitchEngine) != 2 || get(spx::phaseStages) != 4
+        || get(spx::revEngine) != 1 || get(spx::infinityFreeze) != 1 || get(spx::infinitySize) != 153
+        || get(spx::microCross) != 37 || get(spx::phaseOffset) != 131) return false;
     if (std::abs(get(spx::modRate) - 3.75f) > 0.0001f || get(spx::fine1) != -37
         || get(spx::revTime) != 57 || get(spx::vintageClock) != 1)
         return false;
@@ -1256,7 +1273,8 @@ bool testEditingScroll(MagicFootAudioProcessor& processor, const juce::File& dir
         if (!viewport->isVisible() || !viewport->getVerticalScrollBar().isVisible()
             || viewport->getY() <= back->getBottom()) return false;
         juce::Slider* bottom = nullptr;
-        if (juce::String(page) == "EDIT AMP / DIST") bottom = findSlider(editor, "Comp Level");
+        const bool ampPage = juce::String(page) == "EDIT AMP / DIST";
+        if (ampPage) bottom = findSlider(editor, "Ceiling");
         else if (juce::String(page) == "EDIT DELAY") bottom = findSlider(editor, "Feedback High Cut");
         else bottom = findSlider(editor, spx::parameterInfo()[spx::highShelfGain].name);
         if (bottom == nullptr) return false;
@@ -1267,6 +1285,17 @@ bool testEditingScroll(MagicFootAudioProcessor& processor, const juce::File& dir
         if (!viewport->getViewArea().contains(bounds) || back->getBounds() != headerBounds
             || back->getParentComponent() != &editor) return false;
         editor.setSize(1000, 824);
+        if (ampPage)
+        {
+            if (!viewport->getVerticalScrollBar().isVisible()) return false;
+            viewport->setViewPosition(0, content->getHeight());
+            auto* compressor = findSlider(editor, "Comp Level");
+            if (!compressor || !viewport->getViewArea().contains(bounds)
+                || !viewport->getViewArea().contains(content->getLocalArea(compressor, compressor->getLocalBounds())))
+                return false;
+            editor.setSize(1000, 924);
+            if (!viewport->getViewArea().contains(bounds)) return false;
+        }
         if (viewport->getVerticalScrollBar().isVisible() || viewport->getHorizontalScrollBar().isVisible())
             return false;
         back->onClick();
@@ -1453,6 +1482,10 @@ bool testAmpPage(MagicFootAudioProcessor& processor, MagicFootAudioProcessorEdit
             if (slider->isVisible() && !numericTextFits(*slider)) return false;
     if (ampPath != nullptr)
     {
+        // Include both MF-5 strips even on small test displays.
+        auto fullPage = page->createComponentSnapshot(page->getLocalBounds());
+        juce::FileOutputStream fullStream(juce::File(juce::String::fromUTF8(ampPath) + "-full.png"));
+        if (!fullStream.openedOk() || !juce::PNGImageFormat().writeImageToStream(fullPage, fullStream)) return false;
         const auto image = editor.createComponentSnapshot(editor.getLocalBounds());
         juce::FileOutputStream stream(juce::File(juce::String::fromUTF8(ampPath)));
         juce::PNGImageFormat png;
@@ -1753,6 +1786,23 @@ bool testEditor(MagicFootAudioProcessor& processor, const juce::File& presetDire
     back->onClick();
     if (editDelay->getX() <= rackBypass->getRight() || !edit->isVisible() || !mod->isVisible() || !reverb->isVisible()
         || delay->getButtonText() != "Delay" || mod->getToggleState() || !reverb->getToggleState()) { std::cerr << "Restored overview state\n"; return false; }
+    auto* midiButton = findButton(*editor, "MIDI LEARN");
+    auto* panel = findComponent<MidiPanel>(*editor);
+    if (!midiButton || !panel || !midiButton->isVisible()) return false;
+    midiButton->onClick();
+    auto* learn = findButton(*panel,"LEARN");
+    auto* done = findButton(*panel,"DONE");
+    if (!learn || !done || !panel->isVisible()) return false;
+    learn->onClick();
+    if (!processor.midiMap.learning()) return false;
+    if (overviewPath != nullptr)
+    {
+        juce::FileOutputStream stream(juce::File(juce::String::fromUTF8(overviewPath) + "-midi.png"));
+        if (!stream.openedOk() || !juce::PNGImageFormat().writeImageToStream(
+            editor->createComponentSnapshot(editor->getLocalBounds()),stream)) return false;
+    }
+    done->onClick();
+    if (processor.midiMap.learning() || panel->isVisible()) return false;
     if (overviewPath != nullptr)
     {
         const auto image = editor->createComponentSnapshot(editor->getLocalBounds());
