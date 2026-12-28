@@ -1,21 +1,48 @@
 # MagicFoot
 
-## Rack levels (v0.1.1)
+MagicFoot is a stereo guitar effects rack for Windows x64. Run the standalone
+app with an audio interface or load the VST3 in a DAW. Start with one of
+33 factory patches, load a mono NAM capture, or build a sound around eight
+independently modulated delay taps.
 
-Use **Patch Trim** (?24 to +12 dB) to balance a sound after all effects, then
-use **Save As** to keep the adjustment. **Global Output** (?60 to +12 dB)
-stays fixed when switching patches and is stored in the host session.
-Double-click either slider to reset it to 0 dB.
+**Development status**
 
-The IN and OUT meters show sample peaks in dBFS. The stereo-linked limiter
-caps active rack output at ?1 dBFS. Rack and host bypass preserve the dry signal.
-Reselect a factory preset to load its calibrated trim. Older saved patches
-open at 0 dB trim. The 33 factory trims balance RMS measurements of two
-synthetic plucks, so pickup level and playing dynamics can still affect loudness.
+MF-1 through MF-6 are implemented. All six Release
+CTest suites passed on the v0.2.0 build. [MF-7 hardware matching](#mf-7-hardware-matching)
+is in progress.
+
+[Windows download](#download-windows-x64) · [First session](#first-session) ·
+[MIDI Learn](#midi-learn) · [Factory patches](#factory-patches) ·
+[Build](#configure-and-build) · [Tests](#run-the-tests)
+
+## First session
+
+1. Start with the output level low. In standalone, select your interface
+   in **Options**. In a DAW, insert MagicFoot on a monitored guitar track
+   and use stereo output to hear the panned taps.
+2. Choose **Clean Amp** for a basic tone or **Tokyo Nights** to hear the
+   eight-tap delay. Use **Patch Trim** to balance presets and **Global Output**
+   to set the listening level.
+3. For a capture, open **EDIT AMP / DIST**, select **NAM Capture**, then
+   **LOAD .NAM**. Choose the matching instrument input profile and play
+   your loudest chords during **Test 10s**.
+4. Open **EDIT SPX** to try MicroPitch or SPX Infinity. Choose **MIDI LEARN**
+   on the main screen to assign a pedal. Use **SAVE AS** to keep your sound.
+
+## Current features
+
+| Phase | What changed | Where to find it |
+| --- | --- | --- |
+| MF-1 | Block-based NAM processing, capture crossfades and rate-conversion latency compensation | [NAM captures](#nam-captures) |
+| MF-2 | Single-clock SPX processing at steady settings, cached coefficients and sleep after tails drain | [SPX levels and routing](#spx-levels-and-routing) |
+| MF-3 | HQ Pitch, MicroPitch and stereo phasing with 4, 6, 8 or 12 all-pass stages | [Pitch and phasing](#mf-3-pitch-and-phasing) |
+| MF-4 | Eight-line modulated feedback delay network with Freeze | [SPX Infinity](#mf-4-spx-infinity) |
+| MF-5 | Advanced Gate, nine interface profiles, stereo peak check and optional Ceiling 4x | [Gate and output](#gate-and-output) |
+| MF-6 | 25 MIDI CC targets, pedal curves, channel filtering and toggle or momentary switches | [MIDI Learn](#midi-learn) |
 
 ## Download (Windows x64)
 
-[Download MagicFoot v0.1.1 prerelease](https://github.com/tporret/Magic-Foot-VST/releases/download/v0.1.1/MagicFoot-v0.1.1-Windows-x64.zip).
+[Download MagicFoot v0.2.0](https://github.com/tporret/Magic-Foot-VST/releases/download/v0.2.0/MagicFoot-v0.2.0-Windows-x64.zip).
 Extract the ZIP and copy the entire `MagicFoot.vst3` folder to
 `C:\Program Files\Common Files\VST3\`, then rescan plugins in your DAW.
 Alternatively, run `MagicFoot.exe` from the extracted `Standalone` folder.
@@ -23,17 +50,13 @@ Keep the accompanying `Licenses` folder with the standalone app.
 The binaries are unsigned and may trigger Windows security warnings. If Windows
 reports missing runtime DLLs, install the Microsoft Visual C++ 2015-2022
 Redistributable for x64.
-This prerelease has not yet passed pluginval or a real-DAW smoke test.
+This release has not yet passed pluginval or a real-DAW smoke test.
 
 MagicFoot's original source is licensed under
 [AGPL-3.0-or-later](LICENSE). Third-party components have their own licenses;
 see [ThirdPartyNotices.txt](ThirdPartyNotices.txt) and the bundled licenses.
 
-MagicFoot is an independent JUCE-based VST3 effect plugin project. Its first
-working prototype is an eight-line stereo parallel delay with per-tap enable,
-time, level, pan, feedback, and sine LFO controls, a master feedback amount, and
-a dry/wet mix. The custom editor includes a timeline of base tap times and
-host-automatable controls.
+## Modules and presets
 
 MagicFoot opens on the **Modules** screen. Use **Delay** to switch the
 8-Tap Modulated Delay in or out without changing its settings. **Edit Delay**
@@ -41,7 +64,7 @@ opens the tap grid, timeline, mix, and feedback controls; **Modules**
 returns to the overview. The module switch is saved with the session and can
 be automated. When off, the output fades to dry while the delay continues
 running internally, so switching it back on can reveal echoes already in flight.
-The red-LED footswitches control Delay, Modulation / Pitch, and Reverb. The
+The red-LED footswitches control Amp / Dist, Delay, Modulation / Pitch and Reverb. The
 **Rack Bypass** switch bypasses the entire rack (red means bypassed), without
 changing the module switches. It is saved and automatable, and fades between
 the processed and dry signal. The rack continues running when bypassed through
@@ -75,7 +98,77 @@ Parallel** and **Dual-Effect Series** cards select the delay/reverb routing
 (the same setting as EDIT SPX). Clicking the active mode again returns to
 normal routing.
 
-### NAM amp / pedal captures
+### Rack levels
+
+Use **Patch Trim** (-24 to +12 dB) to balance a sound after all effects, then
+use **Save As** to keep the adjustment. **Global Output** (-60 to +12 dB)
+stays fixed when switching patches and is stored in the host session.
+Double-click either slider to reset it to 0 dB.
+
+The IN and OUT meters show sample peaks in dBFS. The default Live limiter
+caps the active rack at -1 dBFS. Rack and host bypass preserve the dry signal
+with the same reported delay. Bypassed audio is unprotected.
+Reselect a factory preset to load its calibrated trim. Older saved patches
+open at 0 dB trim. The 33 factory trims balance RMS measurements of two
+synthetic plucks, so pickup level and playing dynamics can still affect loudness.
+
+## Gate and output
+
+Open **EDIT AMP / DIST** and scroll below the compressor for the two
+gain-reduction meters and controls. The gate is inside the amp section.
+Master Output applies to the entire active rack, even with the amp off.
+
+- **Classic** retains the original gate. Set Threshold above zero to enable
+  either gate. Attack, Hold and Decay are shared.
+- **Advanced** opens at the existing threshold and closes at a lower level
+  set by Hysteresis. Start with 6 dB of hysteresis and 30 dB of attenuation
+  to preserve sustain. Raise attenuation for tighter stops. Detector HPF
+  reduces triggering by low-frequency rumble without filtering the guitar.
+  Set it to zero to disable the detector filter.
+- **Live** uses sample peaks with no added lookahead delay and a 100 ms release.
+- **Ceiling 4x** estimates intersample peaks with a 16-tap interpolator per
+  fractional phase, stereo-linked lookahead, a 96-sample gain ramp and an
+  adjustable release of 10 to 1500 ms. The target ranges from -12 to 0 dBTP.
+  The detector is an estimate. Leave headroom for encoding or resampling.
+  Studio protection adds 128 samples (2.67 ms at 48 kHz) to any NAM rate
+  conversion delay. Change modes with playback stopped to give the host
+  time to update compensation and the lookahead buffer time to refill.
+
+Older presets and sessions default to Classic and Live. The seven additional
+parameters are appended after MF-4 for host automation. Saved user presets
+and DAW sessions recall them. Factory song selection retains output protection.
+
+## MIDI Learn
+
+Enable your controller in the standalone audio/MIDI settings or route MIDI
+to MagicFoot in the DAW. The **MIDI LEARN** button on the main screen flashes
+green on incoming CC messages. Open it, choose a target and press **LEARN**.
+Move one controller or press a footswitch. The first CC assigns the control
+without changing the target. Use **CANCEL**, **DONE** or Escape to leave Learn.
+
+- By default a new assignment listens to the incoming channel. Select
+  **Learn on all channels** before learning for Omni. Relearning a CC moves
+  overlapping assignments. Channel-specific bindings on disjoint channels
+  can coexist. Clear removes the current binding. Reset All requires a second
+  click and restores the original eight mappings.
+- Expression controls offer minimum and maximum percentages of normalized
+  control travel, inversion, and linear, slow-start or fast-start curves.
+  For a volume pedal, choose Global output and set a safe maximum before
+  playing. For pitch sweeps use Pitch 1 or Pitch 2 with Dual Pitch active.
+- Toggle changes on a rising edge at 64. Momentary follows the switch state.
+  Invert supports active-low hardware. Infinity Freeze requires SPX Infinity.
+- Factory defaults are Omni CC 11 for delay mix, 1 for feedback, 2 for
+  reverb mix and 80 through 84 for the five footswitches in screen order.
+- The map is part of standalone and DAW session state. Changing patches keeps
+  the controller layout. A .mfpreset contains the sound settings only.
+- Incoming CCs drive DSP with the existing parameter smoothing. Dense moves
+  are grouped within 16 samples to bound processing cost. The editor and
+  host receive the latest values on the 30 Hz message timer. Host automation
+  recording can therefore be coarser than the sound heard during playback.
+
+Program changes, MIDI notes and MIDI clock sync remain unsupported.
+
+## NAM captures
 
 Select **NAM Capture**, appended after the existing Amp / Dist types, then
 use **LOAD .NAM** below the selector. The backlit readout shows the capture's
@@ -106,10 +199,21 @@ amp and rack-bypass settings without their normal activation ramps. `prepareToPl
 rebuilds the model for the host rate. Models run at their `sample_rate` (8-384 kHz);
 legacy files without it use 48 kHz with a status warning. Different host/model
 rates use the same 64-tap streaming sinc kernels as the SPX clock conversion,
-without PCM quantization. Matched rates bypass resampling. Rate conversion
-adds approximately 32 host samples plus 32 model samples to this stage;
-as with SPX, dry/bypass paths retain host timing and no host-wide latency is
-reported. Model receptive field is not treated as processing latency.
+without PCM quantization. Matched rates add zero latency. For other rates the
+converter pads its group delay to ceil(32 + 32 * hostRate / modelRate) host
+samples. MagicFoot reports this delay while NAM is selected and delays the
+dry and bypass paths accordingly. Live latency changes are reported on the
+message timer. Model receptive field is excluded from processing latency.
+
+MF-1 processes up to 32 host samples per NAM batch. Live replacements warm
+up the new converter and crossfade over 10 ms. On the NAM page choose an
+interface profile at minimum instrument gain, pad and boost off, or set Input
+Cal manually. Test 10s measures raw peaks while you play your loudest chords.
+It displays separate peak readings for stereo input and a single reading
+for mono. CLIP means a sample reached full scale. Reduce hardware gain
+and repeat the check. The test leaves gain and calibration unchanged.
+Profiles write the numeric dBu calibration into the preset. A peak reading
+alone cannot determine an interface's analog calibration.
 
 DAW state and version-3 `.mfpreset` files store the absolute path, a relative
 fallback (relative to the preset folder, or working directory for host state),
@@ -137,6 +241,11 @@ callback timings, identity-model conversion delay versus host-reported latency,
 and input/output stereo metrics for seconds 2–20 of the WAV. The stress
 configuration and signals are defined in the benchmark source. Timing is not a
 live-host deadline or CPU measurement.
+
+The default benchmark enables a NAM amp for its chorus measurement.
+For a patch-only comparison, follow the [MF-7 procedure](MF7-AH-Chorus1.md).
+
+## Eight-tap delay
 
 The delay editor offers **Parallel** (each tap gets the input), **Series**
 (enabled taps feed the next enabled tap), and **Dual Series** (taps 1–4 and
@@ -235,15 +344,41 @@ Modulation offers **Symphonic**, **Stereo Phasing**, **Tremolo**, **Dual Pitch**
 **Chorus** and **Flange**. Symphonic uses a mono-fed, multi-voice interpolated
 delay ensemble with phase-offset LFOs; its shelf/parametric EQ is on the wet
 output. Dual Pitch uses two overlapping read heads per voice, with independent
-semitones, cents, pre-delay, signed feedback, level and pan. It is a time-domain
-behavioural pitch shifter, not Yamaha's HQ Pitch algorithm. Stereo Phasing,
-Chorus, Flange and Tremolo are additional experimental behaviours using the
-shared controls, not reconstructions of the full SPX90 modulation bank.
+semitones, cents, pre-delay, signed feedback, level and pan.
+
+### MF-3 pitch and phasing
+
+Open **EDIT SPX > MODULATION & PITCH** and enable Modulation. Choose
+**Dual Pitch** in Modulation Mode, then select a **Dual Pitch Engine**.
+
+- **Classic** keeps the original time-domain shifter and Pitch Mode window.
+- **HQ Pitch** adds four-point interpolation, a direct unison tap and a
+  20 ms crossfade between stationary delay taps. Pitch Mode sets the grain
+  window. Try +12 st on voice 1, Fine 1 at zero and Level 2 at zero.
+- **MicroPitch** fixes the window at 50 ms. Try both voices at 0 st, Fine
+  at -8 and +8 cents, delays of 12 and 19 ms and 25% Modulation Mix.
+  Width folds the panned pair toward mono. Crossfeed routes feedback
+  between voices and is audible when feedback is above or below zero.
+
+Both enhanced engines soften feedback with saturation. These are original
+time-domain designs. They do not decode Yamaha HQ Pitch patches or add
+spectral transposition. The dry path retains its existing timing.
+
+For **Stereo Phasing**, choose **Classic** for the original short delays or
+select 4, 6, 8 or 12 all-pass stages. Start at 50% Modulation Mix to hear
+the notches. Rate and Depth control the sweep. Stereo Offset separates the
+two LFOs by 0 to 180 degrees. Vintage has a lower centre frequency and a
+narrower sweep than Modern. Use signed Modulation Feedback for resonance.
+Stage and engine changes fade the wet signal out and back in.
+
+The six new controls are appended after Global Output for DAW automation.
+Older presets and mapped UB99 patches default to Classic.
+
 Chorus now uses the saved **Modulation Delay**, including on imported MULTI
 patches. To reproduce the previous fixed chorus timing, set it to **15 ms**.
 
 Reverb offers **Reverb** (Hall, Room, Stage, Plate), **Early Reflections**,
-**Gate Reverb**, and **Reverse Gate**. The clean-room late tank uses eight
+**Gate Reverb**, and **Reverse Gate**. The Classic late tank uses eight
 parallel combs and four all-pass diffusers after an early-reflection network.
 Low/Mid/High feedback gains follow `g = 10^(-3 * delaySeconds / bandRT60)`.
 High/Low Ratio scale the corresponding decay times. ER modes use up to 19
@@ -254,7 +389,38 @@ input-envelope gate. Its **Gate Decay (raw)** acoustic mapping is provisional.
 **Reverb Type** labels show the alternatives for Reverb / ER / Gate; only the
 appropriate entries are selectable.
 
-Wet levels are calibrated so 100% wet sits within about ±2.5 dB of dry on
+### MF-4 SPX Infinity
+
+Open **EDIT SPX > REVERB & EARLY REFLECTIONS**, enable Reverb, set
+**Reverb Algorithm** to **Reverb** and choose **SPX Infinity** in
+**Reverb Engine**. Classic remains the default. Early Reflections,
+Gate Reverb and Reverse Gate retain their original paths.
+
+For a first ambient sound, try Hall, Reverb Time 10 s, Initial Delay 30 ms,
+Diffusion 8, ER / Reverb Balance 85%, Infinity Size 130%, Mod Rate 0.3 Hz,
+Mod Depth 25% and Reverb Mix 30%. Play a chord, let the tail build for
+a second, then engage **FREEZE**. Leave some dry signal to solo over it.
+If ER / Reverb Balance is zero, the late tank is inaudible.
+
+Infinity uses eight modulated delay lines with an orthogonal Householder
+feedback matrix. Size scales delay lengths from 25% to 200%. Mod Rate
+and Mod Depth control movement. The existing High and Low Ratios colour
+the decay. Reverb Time is a nominal decay target.
+
+Freeze fades out new excitation and early reflections over 20 ms. Integer
+delay taps keep the late field circulating without interpolation loss.
+Reverb clock changes wait until release. An enabled frozen tank reports
+an infinite host tail. Release Freeze before a finite offline bounce.
+Bypassing the module allows its internal tail to drain and sleep.
+
+The five controls are appended to the automation list. Presets and DAW
+state store settings including Freeze, never the captured audio. After
+loading a frozen preset into an empty tank, release Freeze and play a new
+chord to refill it. Switching engines resets the tank during a wet fade.
+
+### SPX levels and routing
+
+Classic wet levels are calibrated so 100% wet sits within about ±2.5 dB of dry on
 sustained material (`spx::Tuning::earlyMakeup` / `lateMakeup`; measured by
 `SpxTests`). Mix is a linear dry/wet crossfade, so 50% dips about 3 dB with a
 decorrelated reverb wet. Early-reflection loudness is normalized across ER
@@ -274,10 +440,13 @@ resampling. Modern bandwidth targets 20 kHz; Vintage targets 12 kHz and adds
 ideal brick-wall filter or a measured converter model**. Host rates also limit
 available bandwidth. Resampling adds approximately `32 / hostRate + 32 /
 internalRate` seconds to each wet module, in addition to its effect delays.
-Dry audio remains at host timing; no host-wide latency is introduced. Clock
-switching can temporarily change wet level because the two engines differ in
-phase and delay. Enabled modules keep running when switched off, preserving
-their in-flight tails; modules never enabled since prepare do no processing.
+SPX adds no host compensation for its wet effect delays. MF-2 runs only the
+selected clock at steady settings. During a clock change both engines run
+while the new clock fades in from a clean history. Differences in delay and
+phase can temporarily change wet level. Once disabled, each module fades
+out, drains on silence for its estimated tail, then sleeps. A quick re-enable
+during that interval can recover the tail. Static coefficients and pitch
+ratios are cached. Dynamic filtering continues tracking the envelope.
 
 The two **Wet EQ** peak bands and **Wet Dynamic Filter** are optional
 MagicFoot additions on the reverb wet output, not authenticated controls
@@ -371,7 +540,9 @@ other than Off, and gate decay index 70 (reconstructed) are
 delay imports. Reverb + Symphonic (`25`) is imported. Reverb -> Symphonic
 (`26`) is not.
 
-The patch list always includes thirty-three factory patches. MagicFoot builds
+## Factory patches
+
+The patch list includes 33 factory patches. MagicFoot builds
 the original thirteen from scratch as raw UB99 records: Init Symph, Sym + Hall, Clean Amp, Crunch
 Amp, Lead Dist and Fuzz Dist, plus full-chain showcases: Liquid Lead (AMP
 MULTI chorus/delay/hall lead), Surf Trem (tremolo, slapback, spring-style
@@ -396,7 +567,7 @@ Bottled Message cannot combine flanger and chorus; Holy Black Sun uses chorus
 for rotary and starts clean (select a heavier amp type for the chorus);
 Too Soon Now uses stereo tremolo, not four synchronized amp tracks;
 Witchcraft Kid has fuzz and phasing but no wah or separate Plexi stage;
-Killer Name shifts only one octave, after distortion, with no pedal sweep;
+Killer Name starts one octave up after distortion. Assign MIDI Learn to Pitch 1 for a pedal sweep.
 Happening Space Station uses a reverse-gate approximation after its
 modulation and delay, not the original reverse-reverb-first FX500 chain.
 No Name Streets uses fixed 357/476 ms modulated taps, not tempo sync. Hell
@@ -434,12 +605,9 @@ Imported patches are not full MagicFoot presets; use **SAVE AS** after editing
 if a full-module preset is needed. The imported bank list is not saved in the session.
 Importing an SPX patch resets the optional MagicFoot EQ/filter and routing to
 their defaults. Importing a delay patch retains the earlier delay-import
-limitations described above. MIDI files are containers only. Live MIDI input
-currently provides fixed CC controls: CC 11, 1 and 2 control the three overview
-knobs, while CC 80–84 toggle the five footswitches on a rising edge at 64.
-Control updates are applied on the message thread, so they are not sample-accurate.
-MIDI learn, configurable mappings, program changes and MIDI-clock sync are not
-yet implemented.
+limitations described above. MIDI files are containers only.
+
+### Combined delay and reverb
 
 Combined patches use two delay taps with independent output times and a shared
 feedback time and signed feedback gain. Zero delay times are limited to 1 ms.
@@ -486,12 +654,30 @@ Defaults are MagicFoot working settings, **not ROM-derived factory presets**.
 [RaveGeneration/Symphonic](https://github.com/RaveGeneration/Symphonic) was
 verified to publish documentation/presets, not open DSP source.
 
-**Fidelity status:** this is a specification-driven behavioural prototype,
-not bit-accurate or listening-qualified hardware emulation. No hardware IRs or
-paired dry/wet captures have been used for calibration; no claim is made
-that these tuning constants reproduce a particular SPX or Magicstomp preset.
-Published-demo listening, licensed/permissioned IR analysis, real-hardware
-comparison, pluginval and a DAW session save/reopen smoke remain release gates.
+## MF-7 hardware matching
+
+**Initial measurement only.** The same DI was reamped through a Yamaha
+MagicStomp UB99 MkII and processed by MagicFoot with **AH Chorus1**.
+The patch-only MF-6 render closely reproduces the earlier VST recording.
+This comparison covers one patch and one performance.
+
+| Measurement, 5 to 47 seconds | MagicFoot | UB99 MkII |
+| --- | ---: | ---: |
+| Left/right correlation | 0.0772 | 0.0788 |
+| Side/mid level | -0.671 dB | -0.684 dB |
+| Stereo RMS | -38.08 dBFS | -44.95 dBFS |
+
+The stereo spread is close. The four short taps in MagicFoot move by about
+1.25 ms each. The estimated hardware depths span roughly 0.68 to 1.46 ms and
+appear to vary with delay time. The measured level gap also varies by passage.
+The pending bypass and AH Chorus1 reamps will help isolate the recording path.
+No production DSP or factory trims have been changed from this initial result.
+
+See the [comparison report and capture instructions](MF7-AH-Chorus1.md).
+The optional [analysis script](tools/compare_ah.py) requires FFmpeg, NumPy
+and the local reference recordings. The [probe generator](tools/mf7_probe.py)
+creates a 38-second test WAV. Neither tool is required to play MagicFoot.
+Hardware calibration, pluginval and a real DAW save/reopen test remain open.
 
 ### Offline IR inspection
 
@@ -522,7 +708,7 @@ not affiliated with or endorsed by Yamaha.
 - Git
 - A C++20-capable toolchain (on Windows, Visual Studio 2022 with the Desktop development
   with C++ workload)
-- Internet access on the first CMake configure, to fetch JUCE 8.0.15
+- Internet access on the first CMake configure, to fetch JUCE 8.0.15, NeuralAmpModelerCore and Eigen
 
 ## Configure and build
 
@@ -548,7 +734,12 @@ VST3 bundle to your host's VST3 directory when ready to test it.
 - `Source/dsp/MultiTapDelay.*` - real-time-safe multi-tap delay engine
 - `Source/dsp/Spx*` - behavioural modulation/reverb engines and parameter table
 - `Source/SpxPresets.*` - checked Magicstomp bulk reader and SPX-family mappings
-- `Source/SpxEditor.*` - scrollable SPX controls, with message-thread polling
+- `Source/SpxEditor.*` - SPX controls and previews
+- `Source/MidiLearn.h` and `Source/MidiPanel.h` - CC mappings and pedal editor
+- `Source/dsp/AmpEngine.*` and `Source/dsp/NamCapture.*` - amp, gate and capture processing
+- `Source/dsp/Ceiling.h` and `Source/dsp/InputCheck.h` - studio limiter and input metering
+- `Tests/NamTests.cpp` - NAM, gate, limiter, MIDI and audio-thread allocation checks
+- `Tests/BenchmarkTests.cpp` - optional timing and patch-only rendering tool
 - `Tests/MultiTapDelayTests.cpp` - delay timing, feedback, and mix tests
 - `Tests/Ub99BankTests.cpp` - bank validation and patch mapping tests
 - `Tests/Vst3RoutingTests.cpp` - headless VST3 host routing and fold-down test
